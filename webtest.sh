@@ -6,7 +6,7 @@ YELLOW='\033[1;33m'
 RED='\033[0;31m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Frontend Update (UI Fixes + Editable Servers) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Frontend Update (Backend Proxy Connected + UI Fixes) ===${NC}"
 
 # 1. Check Root
 if [ "$EUID" -ne 0 ]; then
@@ -547,6 +547,20 @@ cat << 'EOF' > /var/www/html/index.html
             plans:     { title: 'Shop, Plans & Payments', subtitle: 'Set customer VPN packages, payment wallets, and free trial rules', isSettings: true }
         };
 
+        // *** OUTLINE PROXY HELPER (BYPASSES BROWSER SSL ERRORS) ***
+        async function callOutlineProxy(serverUrl, endpoint, method = 'GET', data = null) {
+            const res = await fetch(`${nodeApi}/outline-proxy`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ serverUrl, endpoint, method, data })
+            });
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.error || 'Proxy request failed');
+            }
+            return await res.json();
+        }
+
         document.addEventListener('DOMContentLoaded', () => {
             lucide.createIcons();
             if(localStorage.getItem('outline_connected') === 'true') {
@@ -755,13 +769,14 @@ cat << 'EOF' > /var/www/html/index.html
             btn.innerHTML = `<span>Connecting...</span>`;
             btn.disabled = true;
             try {
-                await fetch(`${inputUrl}/server`, { method: 'GET' }); 
+                // Connect through VPS backend proxy to bypass browser SSL block
+                await callOutlineProxy(inputUrl, '/server', 'GET');
                 localStorage.setItem('outline_connected', 'true');
                 showMainApp();
                 await fetchServerConfig();
                 startAutoRefresh();
             } catch (error) { 
-                showToast("Connection Failed", "Check API URL & SSL certificate.", "error"); 
+                showToast("Connection Failed", "Check API URL or VPS Backend status.", "error"); 
                 btn.innerHTML = originalContent;
                 btn.disabled = false; 
             }
@@ -773,59 +788,59 @@ cat << 'EOF' > /var/www/html/index.html
         }
 
         async function refreshData(manual = false) {
-            if(serverList.length === 0) return;
             const syncIcon = document.getElementById('sync-icon');
             if(manual && syncIcon) syncIcon.classList.add('animate-spin');
 
             try {
-                const offRes = await fetch(`${nodeApi}/offsets`);
+                const [offRes, statusRes] = await Promise.all([
+                    fetch(`${nodeApi}/offsets`),
+                    fetch(`${nodeApi}/servers-status`)
+                ]);
                 globalOffsets = await offRes.json();
-            } catch(e) {}
+                const results = await statusRes.json();
 
-            let allKeys = [];
-            const promises = serverList.map(async (srv) => {
-                try {
-                    const url = srv.url;
-                    const [keysRes, metricsRes] = await Promise.all([
-                        fetch(`${url}/access-keys`),
-                        fetch(`${url}/metrics/transfer`)
-                    ]);
-                    const keysData = await keysRes.json();
-                    const metricsData = await metricsRes.json();
-                    const keys = keysData.accessKeys.map(k => ({ ...k, _serverUrl: url, _serverName: srv.name || 'Server' }));
-                    return { keys, metrics: metricsData.bytesTransferredByUserId, serverUrl: url };
-                } catch(e) { return null; }
-            });
+                let allKeys = [];
+                globalUsageMap = {}; 
+                const breakdown = document.getElementById('server-breakdown');
+                breakdown.innerHTML = '';
 
-            const results = await Promise.all(promises);
-            globalUsageMap = {}; 
-            const breakdown = document.getElementById('server-breakdown');
-            breakdown.innerHTML = '';
-
-            results.forEach((res, idx) => {
-                const srvName = serverList[idx].name || "Server " + (idx+1);
-                if(res) {
-                    allKeys = allKeys.concat(res.keys);
-                    Object.entries(res.metrics).forEach(([k, v]) => { 
-                        globalUsageMap[`${res.serverUrl}::${k}`] = v; 
-                    });
-                    breakdown.innerHTML += `
-                        <div class="flex justify-between items-center text-xs">
-                            <span class="font-medium text-slate-600 truncate max-w-[140px]" title="${srvName}">${srvName}</span>
-                            <span class="font-bold bg-slate-100 px-2 py-0.5 rounded-md text-slate-700">${res.keys.length} keys</span>
-                        </div>`;
-                } else {
-                    breakdown.innerHTML += `
-                        <div class="flex justify-between items-center text-xs">
-                            <span class="font-medium text-red-500 truncate max-w-[140px]" title="${srvName}">${srvName}</span>
-                            <span class="font-bold bg-red-50 text-red-500 px-2 py-0.5 rounded-md">OFFLINE</span>
-                        </div>`;
+                if (results.length === 0) {
+                    breakdown.innerHTML = '<div class="text-xs text-slate-400">No servers added yet.</div>';
                 }
-            });
-            
-            globalAllKeys = allKeys; 
-            applyFilter();
-            if(manual && syncIcon) setTimeout(() => syncIcon.classList.remove('animate-spin'), 400);
+
+                results.forEach((res, idx) => {
+                    const srvName = res.name || "Server " + (idx+1);
+                    if(res.online) {
+                        const mappedKeys = (res.keys || []).map(k => ({
+                            ...k,
+                            _serverUrl: res.url,
+                            _serverName: srvName
+                        }));
+                        allKeys = allKeys.concat(mappedKeys);
+                        Object.entries(res.metrics || {}).forEach(([k, v]) => { 
+                            globalUsageMap[`${res.url}::${k}`] = v; 
+                        });
+                        breakdown.innerHTML += `
+                            <div class="flex justify-between items-center text-xs">
+                                <span class="font-medium text-slate-600 truncate max-w-[140px]" title="${srvName}">${srvName}</span>
+                                <span class="font-bold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-md">${mappedKeys.length} keys</span>
+                            </div>`;
+                    } else {
+                        breakdown.innerHTML += `
+                            <div class="flex justify-between items-center text-xs">
+                                <span class="font-medium text-red-500 truncate max-w-[140px]" title="${srvName}">${srvName}</span>
+                                <span class="font-bold bg-red-50 text-red-500 px-2 py-0.5 rounded-md">OFFLINE</span>
+                            </div>`;
+                    }
+                });
+                
+                globalAllKeys = allKeys; 
+                applyFilter();
+            } catch(e) {
+                console.error("Sync error:", e);
+            } finally {
+                if(manual && syncIcon) setTimeout(() => syncIcon.classList.remove('animate-spin'), 400);
+            }
         }
 
         async function renderDashboard(keys, usageMap) {
@@ -851,17 +866,17 @@ cat << 'EOF' > /var/www/html/index.html
                 const displayUsed = Math.max(0, rawUsage - offset);
                 let displayLimit = rawLimit > 0 ? Math.max(0, rawLimit - offset) : 0;
                 
-                let displayName = key.name || 'No Name';
-                let rawName = displayName;
+                let fullName = key.name || 'No Name';
+                let cleanDisplayName = fullName.split('|')[0].replace(/\[ID:\d+\]/g, '').trim();
+                let rawNameForEdit = fullName.split('|')[0].trim();
                 let expireDate = null;
-                if (displayName.includes('|')) {
-                    const parts = displayName.split('|');
-                    rawName = parts[0].trim();
+                if (fullName.includes('|')) {
+                    const parts = fullName.split('|');
                     const potentialDate = parts[parts.length - 1].trim();
                     if (/^\d{4}-\d{2}-\d{2}$/.test(potentialDate)) expireDate = potentialDate;
                 }
 
-                const isBlocked = rawLimit > 0 && rawLimit <= 5000;
+                const isBlocked = (rawLimit > 0 && rawLimit <= 5000) || fullName.startsWith("🔴");
                 const isExpired = expireDate && expireDate < today;
                 const isDataExhausted = (rawLimit > 5000 && rawUsage >= rawLimit);
                 
@@ -884,7 +899,7 @@ cat << 'EOF' > /var/www/html/index.html
                 }
 
                 let finalAccessUrl = formatAccessUrl(key.accessUrl); 
-                if(key.name) finalAccessUrl = `${finalAccessUrl.split('#')[0]}#${encodeURIComponent(displayName)}`;
+                if(cleanDisplayName) finalAccessUrl = `${finalAccessUrl.split('#')[0]}#${encodeURIComponent(cleanDisplayName)}`;
                 const limitText = displayLimit > 0 ? formatBytes(displayLimit) : 'Unlimited';
                 const serverUrlEnc = encodeURIComponent(serverUrl);
 
@@ -896,7 +911,7 @@ cat << 'EOF' > /var/www/html/index.html
                             <div class="flex items-center min-w-0">
                                 <div class="w-11 h-11 rounded-xl shrink-0 ${isBlocked ? 'bg-slate-200 text-slate-500' : 'bg-indigo-50 text-indigo-600'} font-bold flex items-center justify-center mr-3.5 text-sm">${key.id}</div>
                                 <div class="min-w-0">
-                                    <h4 class="font-bold text-slate-900 text-base leading-snug truncate" title="${rawName}">${rawName}</h4>
+                                    <h4 class="font-bold text-slate-900 text-base leading-snug truncate" title="${fullName}">${cleanDisplayName}</h4>
                                     <div class="flex flex-wrap items-center gap-2 mt-1">
                                         ${statusBadge}
                                         <span class="text-[11px] font-semibold text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded">${key._serverName}</span>
@@ -922,7 +937,7 @@ cat << 'EOF' > /var/www/html/index.html
 
                     <div class="flex justify-between items-center pt-3.5 border-t border-slate-100">
                         <div class="flex space-x-1">
-                            <button onclick="editKey('${key.id}', '${rawName.replace(/'/g, "\\'")}', '${expireDate || ''}', ${displayLimit}, '${serverUrlEnc}')" class="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl transition" title="Edit / Top-up"><i data-lucide="sliders-horizontal" class="w-4 h-4"></i></button>
+                            <button onclick="editKey('${key.id}', '${rawNameForEdit.replace(/'/g, "\\'")}', '${expireDate || ''}', ${displayLimit}, '${serverUrlEnc}')" class="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl transition" title="Edit / Top-up"><i data-lucide="sliders-horizontal" class="w-4 h-4"></i></button>
                             <button onclick="deleteKey('${key.id}', '${serverUrlEnc}')" class="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition" title="Delete Key"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
                         </div>
                         <button onclick="copyKey('${finalAccessUrl}')" class="flex items-center px-3.5 py-2 bg-slate-900 hover:bg-indigo-600 text-white rounded-xl text-xs font-bold transition shadow-xs">
@@ -937,8 +952,11 @@ cat << 'EOF' > /var/www/html/index.html
         async function toggleKey(id, isBlocked, serverUrlEnc) {
             const url = decodeURIComponent(serverUrlEnc);
             try {
-                if(isBlocked) await fetch(`${url}/access-keys/${id}/data-limit`, { method: 'DELETE' });
-                else await fetch(`${url}/access-keys/${id}/data-limit`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ limit: { bytes: 1 } }) });
+                if(isBlocked) {
+                    await callOutlineProxy(url, `/access-keys/${id}/data-limit`, 'DELETE');
+                } else {
+                    await callOutlineProxy(url, `/access-keys/${id}/data-limit`, 'PUT', { limit: { bytes: 1 } });
+                }
                 showToast(isBlocked ? "Enabled" : "Disabled", isBlocked ? "Key activated" : "Key blocked");
                 refreshData();
             } catch(e) { showToast("Error", "Action failed", 'error'); }
@@ -948,7 +966,7 @@ cat << 'EOF' > /var/www/html/index.html
             const url = decodeURIComponent(serverUrlEnc);
             if(!confirm("Delete this VPN key permanently?")) return;
             try {
-                await fetch(`${url}/access-keys/${id}`, { method: 'DELETE' });
+                await callOutlineProxy(url, `/access-keys/${id}`, 'DELETE');
                 showToast("Deleted", "Key removed");
                 refreshData();
             } catch(e) { showToast("Error", "Delete failed", 'error'); }
@@ -1110,6 +1128,7 @@ cat << 'EOF' > /var/www/html/index.html
                     } else { 
                         setTimeout(() => {
                             fetchServerConfig(); 
+                            refreshData();
                             btn.innerHTML = originalHTML; btn.disabled = false;
                         }, 1200); 
                     } 
@@ -1210,29 +1229,27 @@ cat << 'EOF' > /var/www/html/index.html
             try { 
                 let targetId = id; 
                 if(!targetId) { 
-                    const res = await fetch(`${targetUrl}/access-keys`, { method: 'POST' }); 
-                    const data = await res.json(); 
+                    const data = await callOutlineProxy(targetUrl, '/access-keys', 'POST');
                     targetId = data.id; 
                     await fetch(`${nodeApi}/set-offset`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ keyId: targetId, offset: 0 }) });
                 } 
-                await fetch(`${targetUrl}/access-keys/${targetId}/name`, { method: 'PUT', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: `name=${encodeURIComponent(name)}` }); 
+                await callOutlineProxy(targetUrl, `/access-keys/${targetId}/name`, 'PUT', { name: name });
                 if(inputVal > 0) { 
                     let newQuota = (unit === 'GB') ? Math.floor(inputVal * 1024 * 1024 * 1024) : Math.floor(inputVal * 1024 * 1024); 
                     let finalLimit = newQuota; 
                     
                     if (targetId && isTopUp) { 
-                        const mRes = await fetch(`${targetUrl}/metrics/transfer`);
-                        const mData = await mRes.json();
-                        const currentRaw = mData.bytesTransferredByUserId[targetId] || 0;
+                        const mData = await callOutlineProxy(targetUrl, '/metrics/transfer', 'GET');
+                        const currentRaw = (mData.bytesTransferredByUserId && mData.bytesTransferredByUserId[targetId]) || 0;
                         await fetch(`${nodeApi}/set-offset`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ keyId: targetId, offset: currentRaw }) });
                         finalLimit = currentRaw + newQuota; 
                     } else if (targetId) { 
                         const offset = globalOffsets[targetId] || 0;
                         finalLimit = offset + newQuota; 
                     } 
-                    await fetch(`${targetUrl}/access-keys/${targetId}/data-limit`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ limit: { bytes: finalLimit } }) }); 
+                    await callOutlineProxy(targetUrl, `/access-keys/${targetId}/data-limit`, 'PUT', { limit: { bytes: finalLimit } });
                 } else { 
-                    await fetch(`${targetUrl}/access-keys/${targetId}/data-limit`, { method: 'DELETE' }); 
+                    await callOutlineProxy(targetUrl, `/access-keys/${targetId}/data-limit`, 'DELETE');
                 } 
                 closeModal();
                 refreshData();
@@ -1263,9 +1280,30 @@ cat << 'EOF' > /var/www/html/index.html
 </html>
 EOF
 
-# 3. Restart Nginx
-echo -e "${YELLOW}Restarting Nginx...${NC}"
+# 3. Restart Nginx (Ensure /var/www/html is served alongside /api/)
+echo -e "${YELLOW}Configuring & Restarting Nginx...${NC}"
+cat << 'NGINX' > /etc/nginx/sites-available/default
+server {
+    listen 80;
+    server_name _;
+    root /var/www/html;
+    index index.html;
+
+    location /api/ {
+        proxy_pass http://localhost:3000/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_cache_bypass $http_upgrade;
+    }
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}
+NGINX
 systemctl restart nginx
 
-echo -e "${GREEN}Frontend Update Complete (UI Fixed + Click-to-Edit Servers)!${NC}"
+echo -e "${GREEN}Frontend Update Complete (Proxy Connected + UI Fixed)!${NC}"
 echo -e "Panel URL: http://$(curl -s ifconfig.me)"
