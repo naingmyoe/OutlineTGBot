@@ -1,20 +1,17 @@
 #!/bin/bash
 
-# Color Codes
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 RED='\033[0;31m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Frontend Update (Backend Proxy Connected + UI Fixes) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Frontend Update (First-API Lock + Cross-Browser Login) ===${NC}"
 
-# 1. Check Root
 if [ "$EUID" -ne 0 ]; then
   echo -e "${RED}Please run as root${NC}"
   exit 1
 fi
 
-# 2. Update Frontend Files Only
 echo -e "${YELLOW}Updating /var/www/html/index.html...${NC}"
 mkdir -p /var/www/html
 rm -rf /var/www/html/index.html
@@ -42,9 +39,7 @@ cat << 'EOF' > /var/www/html/index.html
             color: #ffffff;
             box-shadow: 0 4px 12px rgba(79, 70, 229, 0.25);
         }
-        .nav-item:not(.active) {
-            color: #94a3b8;
-        }
+        .nav-item:not(.active) { color: #94a3b8; }
         .nav-item:not(.active):hover {
             background-color: rgba(255, 255, 255, 0.06);
             color: #f8fafc;
@@ -53,7 +48,7 @@ cat << 'EOF' > /var/www/html/index.html
 </head>
 <body class="bg-slate-50 text-slate-800 antialiased selection:bg-indigo-500 selection:text-white">
 
-    <!-- LOGIN SCREEN -->
+    <!-- AUTHENTICATION SCREEN -->
     <div id="login-section" class="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-950">
         <div class="bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl w-full max-w-md p-8 border border-white/20">
             <div class="text-center mb-8">
@@ -61,35 +56,81 @@ cat << 'EOF' > /var/www/html/index.html
                     <i data-lucide="shield-check" class="w-9 h-9 text-white -rotate-3"></i>
                 </div>
                 <h2 class="text-2xl font-bold text-slate-900 tracking-tight">VPN Shop Manager</h2>
-                <p class="text-slate-500 mt-1.5 text-sm">Enter your Outline API URL to access the panel</p>
+                <p id="auth-subtitle" class="text-slate-500 mt-1.5 text-sm">Checking server status...</p>
             </div>
-            <form onsubmit="connectServer(event)" class="space-y-5">
+
+            <!-- STEP 1: FIRST-TIME API KEY VERIFICATION -->
+            <form id="form-api-verify" onsubmit="verifyInitialApi(event)" class="hidden space-y-5">
                 <div>
-                    <label class="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 ml-1">Outline API URL</label>
+                    <label class="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 ml-1">First-Time Outline API URL</label>
                     <div class="relative">
                         <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                            <i data-lucide="link" class="w-4 h-4"></i>
+                            <i data-lucide="key" class="w-4 h-4"></i>
                         </div>
-                        <input type="password" id="login-api-url" class="w-full pl-10 pr-4 py-3.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition font-mono text-sm" placeholder="https://1.2.3.4:12345/..." required>
+                        <input type="password" id="login-api-url" class="w-full pl-10 pr-4 py-3.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none transition font-mono text-sm" placeholder="https://1.2.3.4:12345/..." required>
+                    </div>
+                    <p class="text-[11px] text-amber-600 mt-1.5 ml-1 font-medium">* ပထမဆုံး ဝင်ရောက်သည့် API URL တစ်ခုတည်းကိုသာ လက်ခံပါမည်</p>
+                </div>
+                <button type="submit" id="btn-verify-api" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3.5 rounded-xl font-bold shadow-lg shadow-indigo-600/30 transition flex justify-center items-center gap-2">
+                    <span>Verify API Key</span>
+                    <i data-lucide="arrow-right" class="w-4 h-4"></i>
+                </button>
+            </form>
+
+            <!-- STEP 2: CREATE ADMIN USERNAME & PASSWORD -->
+            <form id="form-setup-account" onsubmit="setupAdminAccount(event)" class="hidden space-y-4">
+                <div class="bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs p-3 rounded-xl font-medium">
+                    ✅ API Key မှန်ကန်ပါသည်။ နောက်ပိုင်း ဘယ် Browser ကမဆို ဝင်နိုင်ရန် Username နှင့် Password အသစ်သတ်မှတ်ပါ။
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">New Admin Username</label>
+                    <input type="text" id="setup-username" class="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none text-sm" placeholder="admin" required>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">New Admin Password</label>
+                    <input type="password" id="setup-password" class="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none text-sm" placeholder="••••••••" required>
+                </div>
+                <button type="submit" id="btn-setup-acc" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-3.5 rounded-xl font-bold shadow-lg shadow-emerald-600/30 transition flex justify-center items-center gap-2">
+                    <span>Save & Enter Panel</span>
+                    <i data-lucide="check-circle" class="w-4 h-4"></i>
+                </button>
+            </form>
+
+            <!-- STEP 3: STANDARD USERNAME & PASSWORD LOGIN (ALL BROWSERS) -->
+            <form id="form-user-login" onsubmit="loginWithCredentials(event)" class="hidden space-y-4">
+                <div>
+                    <label class="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Username</label>
+                    <div class="relative">
+                        <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                            <i data-lucide="user" class="w-4 h-4"></i>
+                        </div>
+                        <input type="text" id="login-username" class="w-full pl-10 pr-4 py-3.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none text-sm" placeholder="Enter username" required>
                     </div>
                 </div>
-                <button type="submit" id="connect-btn" class="w-full bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white py-3.5 rounded-xl font-bold shadow-lg shadow-indigo-600/30 transition flex justify-center items-center gap-2">
-                    <span>Connect Panel</span>
-                    <i data-lucide="arrow-right" class="w-4 h-4"></i>
+                <div>
+                    <label class="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Password</label>
+                    <div class="relative">
+                        <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                            <i data-lucide="lock" class="w-4 h-4"></i>
+                        </div>
+                        <input type="password" id="login-password" class="w-full pl-10 pr-4 py-3.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none text-sm" placeholder="Enter password" required>
+                    </div>
+                </div>
+                <button type="submit" id="btn-user-login" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-3.5 rounded-xl font-bold shadow-lg shadow-indigo-600/30 transition flex justify-center items-center gap-2">
+                    <span>Login Panel</span>
+                    <i data-lucide="log-in" class="w-4 h-4"></i>
                 </button>
             </form>
         </div>
     </div>
 
-    <!-- MAIN APP LAYOUT (Desktop Sidebar + Mobile Drawer) -->
+    <!-- MAIN APP LAYOUT -->
     <div id="app-layout" class="hidden min-h-screen flex bg-slate-50">
         
-        <!-- Mobile Drawer Backdrop -->
         <div id="drawer-backdrop" onclick="closeDrawer()" class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-40 hidden lg:hidden transition-opacity opacity-0"></div>
 
-        <!-- Sidebar / Menu Drawer -->
+        <!-- Sidebar -->
         <aside id="menu-drawer" class="fixed inset-y-0 left-0 z-50 w-72 bg-slate-900 text-white flex flex-col transform -translate-x-full lg:translate-x-0 transition-transform duration-300 ease-in-out shadow-2xl lg:shadow-none">
-            <!-- Drawer Header -->
             <div class="p-6 flex items-center justify-between border-b border-slate-800/80">
                 <div class="flex items-center space-x-3">
                     <div class="bg-indigo-600 p-2.5 rounded-xl shadow-lg shadow-indigo-600/30">
@@ -107,39 +148,32 @@ cat << 'EOF' > /var/www/html/index.html
                 </button>
             </div>
 
-            <!-- Drawer Navigation Links -->
             <div class="flex-1 px-4 py-6 space-y-1.5 overflow-y-auto">
                 <p class="px-3 text-[10px] font-bold uppercase tracking-widest text-slate-500 mb-2">Main Menu</p>
-                
                 <button onclick="navigate('dashboard')" id="nav-dashboard" class="nav-item active w-full flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold transition-all">
                     <i data-lucide="layout-dashboard" class="w-5 h-5"></i>
                     <span>Dashboard & Keys</span>
                 </button>
 
                 <p class="px-3 text-[10px] font-bold uppercase tracking-widest text-slate-500 mt-6 mb-2 pt-4 border-t border-slate-800/80">Configuration</p>
-
                 <button onclick="navigate('server')" id="nav-server" class="nav-item w-full flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold transition-all">
                     <i data-lucide="server" class="w-5 h-5"></i>
-                    <span>Servers & Domains</span>
+                    <span>Servers & Security</span>
                 </button>
-
                 <button onclick="navigate('bot')" id="nav-bot" class="nav-item w-full flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold transition-all">
                     <i data-lucide="bot" class="w-5 h-5"></i>
                     <span>Telegram Bot</span>
                 </button>
-
                 <button onclick="navigate('reseller')" id="nav-reseller" class="nav-item w-full flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold transition-all">
                     <i data-lucide="briefcase" class="w-5 h-5"></i>
                     <span>Resellers</span>
                 </button>
-
                 <button onclick="navigate('plans')" id="nav-plans" class="nav-item w-full flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold transition-all">
                     <i data-lucide="shopping-bag" class="w-5 h-5"></i>
                     <span>Shop & Plans</span>
                 </button>
             </div>
 
-            <!-- Drawer Footer -->
             <div class="p-4 border-t border-slate-800/80 space-y-2">
                 <button onclick="copyPaymentInfo()" class="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white rounded-xl text-xs font-semibold transition">
                     <i data-lucide="copy" class="w-4 h-4"></i>
@@ -152,10 +186,8 @@ cat << 'EOF' > /var/www/html/index.html
             </div>
         </aside>
 
-        <!-- Main Content Area -->
+        <!-- Main Content -->
         <div class="flex-1 flex flex-col lg:pl-72 min-w-0">
-            
-            <!-- Top Sticky Header -->
             <header class="sticky top-0 z-30 bg-white/80 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-8 py-3.5 flex items-center justify-between gap-4">
                 <div class="flex items-center gap-3 min-w-0">
                     <button onclick="openDrawer()" class="lg:hidden p-2.5 -ml-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition shrink-0">
@@ -182,14 +214,11 @@ cat << 'EOF' > /var/www/html/index.html
                 </div>
             </header>
 
-            <!-- Page Content Container -->
             <main class="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">
 
                 <!-- VIEW 1: DASHBOARD -->
                 <div id="view-dashboard" class="view-section space-y-6">
-                    <!-- Stats Overview Grid -->
                     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-                        <!-- Total Keys Card -->
                         <div class="bg-white p-5 rounded-2xl shadow-xs border border-slate-200/80 flex flex-col justify-between">
                             <div class="flex items-start justify-between">
                                 <div>
@@ -205,7 +234,6 @@ cat << 'EOF' > /var/www/html/index.html
                             </div>
                         </div>
 
-                        <!-- Total Traffic Card -->
                         <div class="bg-white p-5 rounded-2xl shadow-xs border border-slate-200/80 flex flex-col justify-between">
                             <div class="flex items-start justify-between">
                                 <div>
@@ -222,7 +250,6 @@ cat << 'EOF' > /var/www/html/index.html
                             </div>
                         </div>
 
-                        <!-- Quick Action Card -->
                         <div onclick="openCreateModal()" class="sm:col-span-2 lg:col-span-1 cursor-pointer group bg-gradient-to-br from-slate-900 to-slate-800 hover:from-indigo-600 hover:to-indigo-700 p-6 rounded-2xl shadow-lg shadow-slate-900/10 text-white flex flex-col justify-between transition-all duration-300">
                             <div class="flex items-center justify-between">
                                 <div class="p-3 bg-white/10 rounded-xl group-hover:scale-110 transition-transform">
@@ -237,7 +264,6 @@ cat << 'EOF' > /var/www/html/index.html
                         </div>
                     </div>
 
-                    <!-- Filter & Search Bar -->
                     <div class="bg-white p-3.5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col sm:flex-row gap-3 justify-between items-stretch sm:items-center">
                         <div class="relative flex-1">
                             <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -253,33 +279,65 @@ cat << 'EOF' > /var/www/html/index.html
                         </div>
                     </div>
 
-                    <!-- Keys Grid -->
                     <div id="keys-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-6"></div>
                 </div>
 
-                <!-- VIEW 2: SERVERS & DOMAINS -->
+                <!-- VIEW 2: SERVERS, SECURITY & DOMAINS -->
                 <div id="view-server" class="view-section hidden space-y-6">
                     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        <!-- Outline Servers -->
-                        <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
-                            <div class="flex items-center justify-between">
-                                <h4 class="text-sm font-bold text-slate-900 flex items-center gap-2">
-                                    <span class="p-2 bg-indigo-50 text-indigo-600 rounded-lg"><i data-lucide="network" class="w-4 h-4"></i></span>
-                                    Outline API Servers
-                                </h4>
-                                <span class="text-[11px] text-slate-400 font-medium">Tap server to edit</span>
-                            </div>
-                            <div class="space-y-2.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200/60">
-                                <div class="flex flex-col sm:flex-row gap-2">
-                                    <input type="text" id="new-server-name" class="sm:w-1/3 p-2.5 bg-white border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-500" placeholder="Name (SG-01)">
-                                    <input type="text" id="new-server-url" class="flex-1 p-2.5 bg-white border border-slate-200 rounded-xl text-sm outline-none font-mono focus:ring-2 focus:ring-indigo-500" placeholder="API URL (https://...)">
+                        <div class="space-y-6">
+                            <!-- Outline Servers -->
+                            <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+                                <div class="flex items-center justify-between">
+                                    <h4 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                                        <span class="p-2 bg-indigo-50 text-indigo-600 rounded-lg"><i data-lucide="network" class="w-4 h-4"></i></span>
+                                        Outline API Servers
+                                    </h4>
+                                    <span class="text-[11px] text-slate-400 font-medium">Tap server to edit</span>
                                 </div>
-                                <div class="flex items-center justify-end gap-2">
-                                    <button onclick="cancelEditServer()" id="btn-cancel-server" class="hidden px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold transition">Cancel</button>
-                                    <button onclick="addServer()" id="btn-add-server" class="w-full sm:w-auto px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs transition">Add Server</button>
+                                <div class="space-y-2.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200/60">
+                                    <div class="flex flex-col sm:flex-row gap-2">
+                                        <input type="text" id="new-server-name" class="sm:w-1/3 p-2.5 bg-white border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-500" placeholder="Name (SG-01)">
+                                        <input type="text" id="new-server-url" class="flex-1 p-2.5 bg-white border border-slate-200 rounded-xl text-sm outline-none font-mono focus:ring-2 focus:ring-indigo-500" placeholder="API URL (https://...)">
+                                    </div>
+                                    <div class="flex items-center justify-end gap-2">
+                                        <button onclick="cancelEditServer()" id="btn-cancel-server" class="hidden px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold transition">Cancel</button>
+                                        <button onclick="addServer()" id="btn-add-server" class="w-full sm:w-auto px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs transition">Add Server</button>
+                                    </div>
+                                </div>
+                                <div id="server-list-container" class="space-y-2.5"></div>
+                            </div>
+
+                            <!-- CHANGE ADMIN PANEL USERNAME & PASSWORD -->
+                            <div class="bg-white p-5 sm:p-6 rounded-2xl border border-indigo-200/80 shadow-xs space-y-4">
+                                <div class="flex items-center justify-between">
+                                    <h4 class="text-sm font-bold text-indigo-900 flex items-center gap-2">
+                                        <span class="p-2 bg-indigo-50 text-indigo-600 rounded-lg"><i data-lucide="shield-alert" class="w-4 h-4"></i></span>
+                                        Admin Panel Login Security
+                                    </h4>
+                                    <span class="text-[11px] bg-indigo-50 text-indigo-600 font-bold px-2 py-0.5 rounded">All Browsers</span>
+                                </div>
+                                <p class="text-xs text-slate-500">Web Panel သို့ ဘယ် Browser ကနေမဆို ဝင်ရောက်မည့် Username နှင့် Password ကို ဤနေရာတွင် ပြောင်းလဲနိုင်ပါသည်။</p>
+                                <div class="space-y-3 pt-1">
+                                    <div>
+                                        <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Current Password</label>
+                                        <input type="password" id="sec-curr-pass" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500" placeholder="လက်ရှိ Password ရိုက်ထည့်ပါ">
+                                    </div>
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div>
+                                            <label class="block text-xs font-bold text-slate-500 uppercase mb-1">New Username</label>
+                                            <input type="text" id="sec-new-user" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500" placeholder="Username အသစ်">
+                                        </div>
+                                        <div>
+                                            <label class="block text-xs font-bold text-slate-500 uppercase mb-1">New Password</label>
+                                            <input type="password" id="sec-new-pass" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500" placeholder="Password အသစ်">
+                                        </div>
+                                    </div>
+                                    <button onclick="updatePanelCredentials()" id="btn-change-creds" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-2.5 rounded-xl text-xs font-bold shadow-xs transition">
+                                        Update Login Username & Password
+                                    </button>
                                 </div>
                             </div>
-                            <div id="server-list-container" class="space-y-2.5"></div>
                         </div>
 
                         <!-- Domain Mappings & Port -->
@@ -366,7 +424,6 @@ cat << 'EOF' > /var/www/html/index.html
                 <!-- VIEW 4: RESELLERS -->
                 <div id="view-reseller" class="view-section hidden space-y-6">
                     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        <!-- Reseller Accounts -->
                         <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
                             <h4 class="text-sm font-bold text-purple-700 flex items-center gap-2">
                                 <span class="p-2 bg-purple-50 text-purple-600 rounded-lg"><i data-lucide="users" class="w-4 h-4"></i></span>
@@ -381,7 +438,6 @@ cat << 'EOF' > /var/www/html/index.html
                             <div id="reseller-list" class="space-y-2.5"></div>
                         </div>
 
-                        <!-- Reseller Pricing Plans -->
                         <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
                             <h4 class="text-sm font-bold text-purple-700 flex items-center gap-2">
                                 <span class="p-2 bg-purple-50 text-purple-600 rounded-lg"><i data-lucide="tag" class="w-4 h-4"></i></span>
@@ -401,7 +457,6 @@ cat << 'EOF' > /var/www/html/index.html
                 <!-- VIEW 5: SHOP & PLANS -->
                 <div id="view-plans" class="view-section hidden space-y-6">
                     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        <!-- Customer Plans -->
                         <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
                             <h4 class="text-sm font-bold text-blue-600 flex items-center gap-2">
                                 <span class="p-2 bg-blue-50 text-blue-600 rounded-lg"><i data-lucide="package" class="w-4 h-4"></i></span>
@@ -416,7 +471,6 @@ cat << 'EOF' > /var/www/html/index.html
                             <div id="plan-list" class="space-y-2.5"></div>
                         </div>
 
-                        <!-- Payment Methods & Free Trial -->
                         <div class="space-y-6">
                             <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
                                 <h4 class="text-sm font-bold text-emerald-600 flex items-center gap-2">
@@ -432,7 +486,6 @@ cat << 'EOF' > /var/www/html/index.html
                                 <div id="payment-list" class="space-y-2.5"></div>
                             </div>
 
-                            <!-- Free Trial Box -->
                             <div class="bg-white p-5 sm:p-6 rounded-2xl border border-indigo-200/80 shadow-xs space-y-4">
                                 <div class="flex items-center justify-between">
                                     <div class="flex items-center gap-3">
@@ -527,7 +580,6 @@ cat << 'EOF' > /var/www/html/index.html
     </div>
 
     <script>
-        // *** CONFIG & STATE ***
         const nodeApi = `${window.location.protocol}//${window.location.hostname}:3000/api`;
         let serverList = []; 
         let globalAllKeys = []; 
@@ -541,13 +593,12 @@ cat << 'EOF' > /var/www/html/index.html
 
         const pageMeta = {
             dashboard: { title: 'Dashboard & Keys', subtitle: 'Monitor active keys, traffic usage, and node status', isSettings: false },
-            server:    { title: 'Servers & Domains', subtitle: 'Manage Outline API endpoints, domain masking, and panel port', isSettings: true },
+            server:    { title: 'Servers & Security', subtitle: 'Manage Outline API endpoints, panel login credentials, and domains', isSettings: true },
             bot:       { title: 'Telegram Bot Config', subtitle: 'Configure bot token, admin IDs, welcome messages, and menu buttons', isSettings: true },
             reseller:  { title: 'Reseller Management', subtitle: 'Manage reseller accounts, wallet balances, and wholesale plans', isSettings: true },
             plans:     { title: 'Shop, Plans & Payments', subtitle: 'Set customer VPN packages, payment wallets, and free trial rules', isSettings: true }
         };
 
-        // *** OUTLINE PROXY HELPER (BYPASSES BROWSER SSL ERRORS) ***
         async function callOutlineProxy(serverUrl, endpoint, method = 'GET', data = null) {
             const res = await fetch(`${nodeApi}/outline-proxy`, {
                 method: 'POST',
@@ -561,17 +612,171 @@ cat << 'EOF' > /var/www/html/index.html
             return await res.json();
         }
 
-        document.addEventListener('DOMContentLoaded', () => {
+        // *** CHECK AUTH STATUS ON PAGE LOAD ***
+        document.addEventListener('DOMContentLoaded', async () => {
             lucide.createIcons();
-            if(localStorage.getItem('outline_connected') === 'true') {
-                showMainApp();
-                fetchServerConfig().then(() => { startAutoRefresh(); });
+            try {
+                const res = await fetch(`${nodeApi}/auth-status`);
+                const status = await res.json();
+
+                if (status.hasAccount) {
+                    // Account exists on VPS -> Check sessionStorage for current tab/browser login
+                    if (sessionStorage.getItem('panel_logged_in') === 'true') {
+                        showMainApp();
+                        fetchServerConfig().then(() => { startAutoRefresh(); });
+                    } else {
+                        showAuthForm('form-user-login', 'Sign in with your Admin Username & Password');
+                    }
+                } else {
+                    // No account yet -> Require First-time API URL verification
+                    showAuthForm('form-api-verify', 'Enter your Outline API URL to initialize panel');
+                }
+            } catch (e) {
+                showAuthForm('form-api-verify', 'Cannot connect to VPS Backend (:3000)');
             }
         });
+
+        function showAuthForm(formId, subtitleText) {
+            document.getElementById('form-api-verify').classList.add('hidden');
+            document.getElementById('form-setup-account').classList.add('hidden');
+            document.getElementById('form-user-login').classList.add('hidden');
+            document.getElementById(formId).classList.remove('hidden');
+            document.getElementById('auth-subtitle').textContent = subtitleText;
+            lucide.createIcons();
+        }
+
+        // STEP 1: Verify First-Time API Key
+        async function verifyInitialApi(e) {
+            e.preventDefault();
+            const apiUrl = document.getElementById('login-api-url').value.trim();
+            const btn = document.getElementById('btn-verify-api');
+            btn.disabled = true;
+            btn.innerHTML = '<span>Verifying...</span>';
+            try {
+                const res = await fetch(`${nodeApi}/verify-initial-api`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ apiUrl })
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Verification failed');
+
+                if (data.hasAccount) {
+                    showAuthForm('form-user-login', 'Sign in with your Admin Username & Password');
+                } else {
+                    showAuthForm('form-setup-account', 'Create your Admin Username & Password');
+                }
+            } catch (err) {
+                showToast("Access Denied", err.message, "error");
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '<span>Verify API Key</span><i data-lucide="arrow-right" class="w-4 h-4"></i>';
+                lucide.createIcons();
+            }
+        }
+
+        // STEP 2: Setup New Admin Username & Password
+        async function setupAdminAccount(e) {
+            e.preventDefault();
+            const username = document.getElementById('setup-username').value.trim();
+            const password = document.getElementById('setup-password').value.trim();
+            const btn = document.getElementById('btn-setup-acc');
+            btn.disabled = true;
+            try {
+                const res = await fetch(`${nodeApi}/setup-credentials`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, password })
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Setup failed');
+
+                sessionStorage.setItem('panel_logged_in', 'true');
+                showMainApp();
+                await fetchServerConfig();
+                startAutoRefresh();
+                showToast("Welcome", "Admin account created & saved on VPS!");
+            } catch (err) {
+                showToast("Error", err.message, "error");
+                btn.disabled = false;
+            }
+        }
+
+        // STEP 3: Login with Username & Password (Works across ALL browsers)
+        async function loginWithCredentials(e) {
+            e.preventDefault();
+            const username = document.getElementById('login-username').value.trim();
+            const password = document.getElementById('login-password').value.trim();
+            const btn = document.getElementById('btn-user-login');
+            btn.disabled = true;
+            btn.innerHTML = '<span>Logging in...</span>';
+            try {
+                const res = await fetch(`${nodeApi}/panel-login`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, password })
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Login failed');
+
+                sessionStorage.setItem('panel_logged_in', 'true');
+                showMainApp();
+                await fetchServerConfig();
+                startAutoRefresh();
+            } catch (err) {
+                showToast("Login Failed", err.message, "error");
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '<span>Login Panel</span><i data-lucide="log-in" class="w-4 h-4"></i>';
+                lucide.createIcons();
+            }
+        }
+
+        // CHANGE USERNAME & PASSWORD IN SETTINGS
+        async function updatePanelCredentials() {
+            const currentPassword = document.getElementById('sec-curr-pass').value.trim();
+            const newUsername = document.getElementById('sec-new-user').value.trim();
+            const newPassword = document.getElementById('sec-new-pass').value.trim();
+
+            if (!currentPassword || !newUsername || !newPassword) {
+                return showToast("Missing Info", "အကွက်အားလုံး ပြည့်စုံအောင် ဖြည့်ပါ", "warn");
+            }
+
+            const btn = document.getElementById('btn-change-creds');
+            btn.disabled = true;
+            btn.textContent = "Updating...";
+
+            try {
+                const res = await fetch(`${nodeApi}/change-credentials`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ currentPassword, newUsername, newPassword })
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || "Update failed");
+
+                document.getElementById('sec-curr-pass').value = '';
+                document.getElementById('sec-new-user').value = '';
+                document.getElementById('sec-new-pass').value = '';
+                showToast("Updated", "Username & Password ပြောင်းလဲပြီးပါပြီ (Browser အားလုံးတွင် အကျုံးဝင်သည်)");
+            } catch (err) {
+                showToast("Error", err.message, "error");
+            } finally {
+                btn.disabled = false;
+                btn.textContent = "Update Login Username & Password";
+            }
+        }
 
         function showMainApp() {
             document.getElementById('login-section').classList.add('hidden');
             document.getElementById('app-layout').classList.remove('hidden');
+        }
+
+        function disconnect() {
+            sessionStorage.removeItem('panel_logged_in');
+            localStorage.removeItem('outline_connected');
+            if(refreshInterval) clearInterval(refreshInterval);
+            location.reload();
         }
 
         // *** DRAWER & NAVIGATION ***
@@ -630,7 +835,7 @@ cat << 'EOF' > /var/www/html/index.html
             iconDiv.className = `mr-3 ${color}`;
             lucide.createIcons();
             toast.classList.remove('translate-y-28');
-            setTimeout(() => toast.classList.add('translate-y-28'), 3000);
+            setTimeout(() => toast.classList.add('translate-y-28'), 3500);
         }
 
         function formatAccessUrl(url) {
@@ -659,6 +864,10 @@ cat << 'EOF' > /var/www/html/index.html
                 if(!res.ok) throw new Error("Failed");
                 const config = await res.json();
                 
+                if (config.panel_user) {
+                    document.getElementById('sec-new-user').value = config.panel_user;
+                }
+
                 try {
                     const offRes = await fetch(`${nodeApi}/offsets`);
                     globalOffsets = await offRes.json();
@@ -753,33 +962,6 @@ cat << 'EOF' > /var/www/html/index.html
             document.getElementById('total-keys').textContent = filteredKeys.length;
             document.getElementById('total-usage').textContent = formatBytes(totalBytes);
             renderDashboard(filteredKeys, globalUsageMap);
-        }
-
-        function disconnect() {
-            localStorage.removeItem('outline_connected');
-            if(refreshInterval) clearInterval(refreshInterval);
-            location.reload();
-        }
-        
-        async function connectServer(e) { 
-            e.preventDefault(); 
-            const inputUrl = document.getElementById('login-api-url').value.trim();
-            const btn = document.getElementById('connect-btn');
-            const originalContent = btn.innerHTML;
-            btn.innerHTML = `<span>Connecting...</span>`;
-            btn.disabled = true;
-            try {
-                // Connect through VPS backend proxy to bypass browser SSL block
-                await callOutlineProxy(inputUrl, '/server', 'GET');
-                localStorage.setItem('outline_connected', 'true');
-                showMainApp();
-                await fetchServerConfig();
-                startAutoRefresh();
-            } catch (error) { 
-                showToast("Connection Failed", "Check API URL or VPS Backend status.", "error"); 
-                btn.innerHTML = originalContent;
-                btn.disabled = false; 
-            }
         }
         
         function startAutoRefresh() {
@@ -981,7 +1163,6 @@ cat << 'EOF' > /var/www/html/index.html
         function removePlan(index) { plans.splice(index, 1); renderPlans(); }
         function renderPlans() { const list = document.getElementById('plan-list'); list.innerHTML = ''; if(plans.length === 0) list.innerHTML = '<div class="text-center text-slate-400 text-xs py-3">No plans added.</div>'; plans.forEach((p, idx) => { const item = document.createElement('div'); item.className = 'flex justify-between items-center bg-slate-50 p-3 rounded-xl border border-slate-200/70'; item.innerHTML = `<div class="flex items-center space-x-3 w-full"><div class="bg-blue-100 text-blue-600 p-2 rounded-xl shrink-0"><i data-lucide="zap" class="w-4 h-4"></i></div><div class="flex justify-between w-full pr-4 text-sm"><span class="font-bold text-slate-800">${p.days} Days</span><span class="font-semibold text-slate-600">${p.gb}</span><span class="font-bold text-emerald-600">${p.price} Ks</span></div></div><button onclick="removePlan(${idx})" class="p-1.5 text-slate-400 hover:text-red-500 shrink-0"><i data-lucide="trash-2" class="w-4 h-4"></i></button>`; list.appendChild(item); }); lucide.createIcons(); }
 
-        // *** SERVER LIST (ADD / CLICK TO EDIT / COPY) ***
         function addServer() {
             const name = document.getElementById('new-server-name').value.trim();
             const url = document.getElementById('new-server-url').value.trim();
@@ -1280,7 +1461,6 @@ cat << 'EOF' > /var/www/html/index.html
 </html>
 EOF
 
-# 3. Restart Nginx (Ensure /var/www/html is served alongside /api/)
 echo -e "${YELLOW}Configuring & Restarting Nginx...${NC}"
 cat << 'NGINX' > /etc/nginx/sites-available/default
 server {
@@ -1305,5 +1485,5 @@ server {
 NGINX
 systemctl restart nginx
 
-echo -e "${GREEN}Frontend Update Complete (Proxy Connected + UI Fixed)!${NC}"
+echo -e "${GREEN}Update Complete!${NC}"
 echo -e "Panel URL: http://$(curl -s ifconfig.me)"
