@@ -1,29 +1,25 @@
 #!/bin/bash
 
-# Color Codes
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Backend Installer (Full Reseller Edit/Delete + Auth + Proxy) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Full Backend Installer (Outline + Hiddify Dual Key + Auth + Reseller) ===${NC}"
 
-# 1. Check Root
 if [ "$EUID" -ne 0 ]; then
   echo -e "${RED}Please run as root${NC}"
-  exit
+  exit 1
 fi
 
-# 2. Setup Directory Structure
 mkdir -p /root/vpn-shop
+SERVER_PUBLIC_IP=$(curl -s ifconfig.me)
 
-# 3. Stop existing process if running
 if command -v pm2 &> /dev/null; then
     pm2 stop vpn-shop 2>/dev/null
     pm2 delete vpn-shop 2>/dev/null
 fi
 
-# 4. Create backend files (bot.js)
 echo -e "${YELLOW}Writing /root/vpn-shop/bot.js...${NC}"
 cat << 'EOF' > /root/vpn-shop/bot.js
 const express = require('express');
@@ -56,7 +52,6 @@ let resellers = [];
 let resellerSessions = {}; 
 let allUsers = []; 
 let usageOffsets = {};
-
 let isGuardianRunning = false;
 
 const agent = new https.Agent({ rejectUnauthorized: false });
@@ -79,6 +74,99 @@ function saveOffsets() {
 function saveResellers() {
     try { fs.writeFileSync(RESELLER_FILE, JSON.stringify(resellers, null, 4)); } catch(e) {}
 }
+
+function getServers() {
+    if (!config.api_urls) return [];
+    return config.api_urls.map(s => {
+        if (typeof s === 'string') return { name: "Server", url: s };
+        return s;
+    });
+}
+
+function getDisplayData(keyId, rawUsage, rawLimit) {
+    let offset = usageOffsets[keyId] || 0;
+    if (rawUsage < offset) {
+        offset = 0;
+        usageOffsets[keyId] = 0;
+        saveOffsets();
+    }
+    const displayUsed = Math.max(0, rawUsage - offset);
+    let displayLimit = 0;
+    if (rawLimit > 0) {
+        displayLimit = Math.max(0, rawLimit - offset);
+    }
+    return { displayUsed, displayLimit, offset };
+}
+
+function getHiddifySubUrl(serverUrl, keyId) {
+    const servers = getServers();
+    const srvIdx = servers.findIndex(s => s.url === serverUrl);
+    const host = (config.sub_domain && config.sub_domain.trim()) ? config.sub_domain.trim() : (process.env.SERVER_IP || '');
+    if (srvIdx === -1 || !host) return '';
+    const proto = host.startsWith('http') ? '' : 'http://';
+    const portSuffix = (config.panel_port && parseInt(config.panel_port) !== 80 && !host.includes(':')) ? `:${config.panel_port}` : '';
+    return `${proto}${host}${portSuffix}/sub/${srvIdx}/${keyId}`;
+}
+
+// --- HIDDIFY SUBSCRIPTION ENDPOINT ---
+app.get('/sub/:srvIdx/:keyId', async (req, res) => {
+    loadConfig();
+    const srvIdx = parseInt(req.params.srvIdx);
+    const keyId = String(req.params.keyId);
+    const servers = getServers();
+    const srv = servers[srvIdx];
+
+    if (!srv) return res.status(404).send("Server not found");
+
+    try {
+        const [kRes, mRes] = await Promise.all([
+            axiosClient.get(`${srv.url}/access-keys`),
+            axiosClient.get(`${srv.url}/metrics/transfer`)
+        ]);
+        const key = kRes.data.accessKeys.find(k => String(k.id) === keyId);
+        if (!key) return res.status(404).send("Key not found");
+
+        const rawUsage = mRes.data.bytesTransferredByUserId[key.id] || 0;
+        const rawLimit = key.dataLimit ? key.dataLimit.bytes : 0;
+        const { displayUsed, displayLimit } = getDisplayData(key.id, rawUsage, rawLimit);
+
+        let expireTimestamp = 0;
+        let cleanName = key.name || "VPN User";
+        if (cleanName.includes('|')) {
+            const parts = cleanName.split('|');
+            const dateStr = parts[parts.length - 1].trim();
+            if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+                expireTimestamp = Math.floor(moment.tz(dateStr + " 23:59:59", "YYYY-MM-DD HH:mm:ss", "Asia/Yangon").valueOf() / 1000);
+            }
+            cleanName = parts[0].replace(/\[ID:\d+\]/g, '').replace(/\(R-[^)]+\)/g, '').trim();
+        } else {
+            cleanName = cleanName.replace(/\[ID:\d+\]/g, '').replace(/\(R-[^)]+\)/g, '').trim();
+        }
+
+        let finalUrl = key.accessUrl;
+        try {
+            const urlObj = new URL(finalUrl);
+            const originalIp = urlObj.hostname;
+            if (config.domain_map && config.domain_map.length > 0) {
+                const mapping = config.domain_map.find(m => m.ip === originalIp);
+                if (mapping && mapping.domain) finalUrl = finalUrl.replace(originalIp, mapping.domain);
+            }
+        } catch(e) {}
+        finalUrl = `${finalUrl.split('#')[0]}#${encodeURIComponent(cleanName)}`;
+
+        const shopTitle = (config.shop_title && config.shop_title.trim()) ? config.shop_title.trim() : "UK OUTLINE VPN";
+        const profileTitle = Buffer.from(`${shopTitle} | ${cleanName}`).toString('base64');
+        const userInfo = `upload=0; download=${displayUsed}; total=${displayLimit}; expire=${expireTimestamp}`;
+
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader('Profile-Title', `base64:${profileTitle}`);
+        res.setHeader('Subscription-Userinfo', userInfo);
+        res.setHeader('Profile-Update-Interval', '1');
+        res.send(Buffer.from(finalUrl).toString('base64'));
+    } catch (e) {
+        res.status(500).send("Error generating subscription");
+    }
+});
 
 // --- PANEL AUTHENTICATION (CROSS-BROWSER VPS SYNCED) ---
 app.get('/api/auth-status', (req, res) => {
@@ -155,11 +243,7 @@ app.post('/api/outline-proxy', async (req, res) => {
     if (!serverUrl || !endpoint) return res.status(400).json({ error: "Missing serverUrl or endpoint" });
     try {
         const cleanUrl = serverUrl.replace(/\/$/, '') + '/' + endpoint.replace(/^\//, '');
-        const response = await axiosClient({
-            method: method,
-            url: cleanUrl,
-            data: data
-        });
+        const response = await axiosClient({ method, url: cleanUrl, data });
         res.json(response.data);
     } catch (error) {
         res.status(500).json({ error: error.message || "Failed to connect to Outline Server" });
@@ -175,23 +259,20 @@ app.get('/api/servers-status', async (req, res) => {
                 axiosClient.get(`${srv.url}/access-keys`),
                 axiosClient.get(`${srv.url}/metrics/transfer`)
             ]);
+            const keysWithSub = (kRes.data.accessKeys || []).map(k => ({
+                ...k,
+                _subUrl: getHiddifySubUrl(srv.url, k.id)
+            }));
             return {
                 index: idx,
                 name: srv.name,
                 url: srv.url,
                 online: true,
-                keys: kRes.data.accessKeys || [],
+                keys: keysWithSub,
                 metrics: mRes.data.bytesTransferredByUserId || {}
             };
         } catch (e) {
-            return {
-                index: idx,
-                name: srv.name,
-                url: srv.url,
-                online: false,
-                keys: [],
-                metrics: {}
-            };
+            return { index: idx, name: srv.name, url: srv.url, online: false, keys: [], metrics: {} };
         }
     }));
     res.json(results);
@@ -213,7 +294,10 @@ app.post('/api/set-offset', (req, res) => {
     }
 });
 
-app.get('/api/config', (req, res) => { loadConfig(); res.json({ ...config, resellers }); });
+app.get('/api/config', (req, res) => {
+    loadConfig();
+    res.json({ ...config, resellers, server_ip: process.env.SERVER_IP || '' });
+});
 
 app.post('/api/update-config', (req, res) => {
     try {
@@ -229,20 +313,20 @@ app.post('/api/update-config', (req, res) => {
 app.post('/api/change-port', (req, res) => {
     const newPort = req.body.port;
     if(!newPort || isNaN(newPort)) return res.status(400).json({error: "Invalid Port"});
-    const nginxConfig = `server { listen ${newPort}; server_name _; root /var/www/html; index index.html; location /api/ { proxy_pass http://localhost:3000/api/; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection 'upgrade'; proxy_set_header Host $host; proxy_cache_bypass $http_upgrade; } location / { try_files $uri $uri/ =404; } }`;
-    try { fs.writeFileSync('/etc/nginx/sites-available/default', nginxConfig); config.panel_port = parseInt(newPort); fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4)); exec('systemctl reload nginx', (error) => { if (error) { return res.status(500).json({error: "Failed to reload Nginx"}); } res.json({ success: true, message: `Port changed to ${newPort}` }); }); } catch (err) { res.status(500).json({ error: "Failed to write config" }); }
+    const nginxConfig = `server { listen ${newPort}; server_name _; root /var/www/html; index index.html; location /api/ { proxy_pass http://localhost:3000/api/; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection 'upgrade'; proxy_set_header Host $host; proxy_cache_bypass $http_upgrade; } location /sub/ { proxy_pass http://localhost:3000/sub/; proxy_http_version 1.1; proxy_set_header Host $host; } location / { try_files $uri $uri/ =404; } }`;
+    try {
+        fs.writeFileSync('/etc/nginx/sites-available/default', nginxConfig);
+        config.panel_port = parseInt(newPort);
+        fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
+        exec('systemctl reload nginx', (error) => {
+            if (error) return res.status(500).json({error: "Failed to reload Nginx"});
+            res.json({ success: true, message: `Port changed to ${newPort}` });
+        });
+    } catch (err) { res.status(500).json({ error: "Failed to write config" }); }
 });
-app.listen(3000, () => console.log('✅ Sync & Proxy Server running on Port 3000'));
+app.listen(3000, () => console.log('✅ Sync, Proxy & Hiddify Sub Server running on Port 3000'));
 
 // --- BOT HELPER FUNCTIONS ---
-function getServers() {
-    if (!config.api_urls) return [];
-    return config.api_urls.map(s => {
-        if (typeof s === 'string') return { name: "Server", url: s };
-        return s;
-    });
-}
-
 function getServerKeyboard(callbackPrefix) {
     const servers = getServers();
     let keyboard = [];
@@ -250,35 +334,16 @@ function getServerKeyboard(callbackPrefix) {
     servers.forEach((srv, index) => {
         let sName = srv.name || `Server ${index + 1}`;
         row.push({ text: `🖥️ ${sName}`, callback_data: `${callbackPrefix}_${index}` });
-        if (row.length === 2) {
-            keyboard.push(row);
-            row = [];
-        }
+        if (row.length === 2) { keyboard.push(row); row = []; }
     });
     if (row.length > 0) keyboard.push(row);
     return keyboard;
-}
-
-function getDisplayData(keyId, rawUsage, rawLimit) {
-    let offset = usageOffsets[keyId] || 0;
-    if (rawUsage < offset) {
-        offset = 0;
-        usageOffsets[keyId] = 0;
-        saveOffsets();
-    }
-    const displayUsed = Math.max(0, rawUsage - offset);
-    let displayLimit = 0;
-    if (rawLimit > 0) {
-        displayLimit = Math.max(0, rawLimit - offset);
-    }
-    return { displayUsed, displayLimit, offset };
 }
 
 async function findKeyByTelegramId(telegramId) {
     const servers = getServers();
     const idTag = `[ID:${telegramId}]`;
     let foundKeys = [];
-
     for (const srv of servers) {
         try {
             const serverUrl = srv.url;
@@ -290,7 +355,7 @@ async function findKeyByTelegramId(telegramId) {
             for (const key of matches) {
                 foundKeys.push({ key, metrics: mRes.data, serverUrl, serverName: srv.name });
             }
-        } catch (e) { console.error(`Error checking server ${srv.url}:`, e.message); }
+        } catch (e) {}
     }
     return foundKeys;
 }
@@ -305,10 +370,8 @@ async function findKeyInAllServers(keyId) {
                 axiosClient.get(`${serverUrl}/metrics/transfer`)
             ]);
             const key = kRes.data.accessKeys.find(k => String(k.id) === String(keyId));
-            if (key) {
-                return { key, metrics: mRes.data, serverUrl, serverName: srv.name };
-            }
-        } catch (e) { console.error(`Error checking server ${srv.url}:`, e.message); }
+            if (key) return { key, metrics: mRes.data, serverUrl, serverName: srv.name };
+        } catch (e) {}
     }
     return null;
 }
@@ -345,10 +408,8 @@ async function createKeyOnServer(serverIndex, name, limitBytes) {
     const res = await axiosClient.post(`${targetServer.url}/access-keys`);
     await axiosClient.put(`${targetServer.url}/access-keys/${res.data.id}/name`, { name: name });
     await axiosClient.put(`${targetServer.url}/access-keys/${res.data.id}/data-limit`, { limit: { bytes: limitBytes } });
-    
     usageOffsets[res.data.id] = 0;
     saveOffsets();
-
     return { ...res.data, _serverUrl: targetServer.url, _serverName: targetServer.name };
 }
 
@@ -381,7 +442,7 @@ function startBot() {
         resell_logout: (config.buttons && config.buttons.resell_logout) ? config.buttons.resell_logout : "🔙 Logout Reseller"
     };
 
-    function formatAccessUrl(url, serverUrl) {
+    function formatAccessUrl(url) {
         if (!url) return url;
         try {
             const urlObj = new URL(url);
@@ -394,6 +455,15 @@ function startBot() {
             return url;
         } catch (e) { return url; }
     }
+
+    function formatDualKeyMessage(headerHtml, outlineUrl, subUrl) {
+        let msg = `${headerHtml}\n\n`;
+        msg += `🔵 <b>Outline App အတွက် Key:</b>\n<code>${outlineUrl}</code>`;
+        if (subUrl) {
+            msg += `\n\n🟣 <b>Hiddify App အတွက် Key (Data & Days ပြရန်):</b>\n<code>${subUrl}</code>`;
+        }
+        return msg;
+    }
     
     function isAdmin(chatId) { return ADMIN_IDS.includes(String(chatId)); }
     function formatBytes(bytes) { if (!bytes || bytes === 0) return '0 B'; const i = Math.floor(Math.log(bytes) / Math.log(1024)); return (bytes / Math.pow(1024, i)).toFixed(2) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i]; }
@@ -402,7 +472,7 @@ function startBot() {
     function getDaysRemaining(dateString) { if (!/^\d{4}-\d{2}-\d{2}$/.test(dateString)) return "Unknown"; const today = moment().tz("Asia/Yangon").startOf('day'); const expire = moment.tz(dateString, "YYYY-MM-DD", "Asia/Yangon").startOf('day'); const diff = expire.diff(today, 'days'); return diff >= 0 ? `${diff} Days` : "Expired"; }
     function sanitizeText(text) { if (!text) return ''; return text.replace(/([_*\[\]()~`>#+\-=|{}.!])/g, '\\$1'); }
     function cleanDisplayName(rawName) {
-        return rawName.split('|')[0].replace(/\[ID:\d+\]/g, '').trim();
+        return rawName.split('|')[0].replace(/\[ID:\d+\]/g, '').replace(/\(R-[^)]+\)/g, '').trim();
     }
 
     function getMainMenu(userId) {
@@ -437,13 +507,12 @@ function startBot() {
     bot.on('message', async (msg) => {
         const chatId = msg.chat.id;
         const text = msg.text;
-        
         if (!text) return; 
 
         if (userStates[chatId]) {
             const state = userStates[chatId];
             
-            // --- ADMIN ADD NEW RESELLER FLOW ---
+            // --- ADMIN ADD NEW RESELLER ---
             if (state.status === 'ADMIN_ADD_RESELLER_USER') {
                 if(!isAdmin(chatId)) return;
                 const newUsername = text.trim();
@@ -458,20 +527,14 @@ function startBot() {
                 if(!isAdmin(chatId)) return;
                 userStates[chatId].password = text.trim();
                 userStates[chatId].status = 'ADMIN_ADD_RESELLER_BALANCE';
-                return bot.sendMessage(chatId, `💰 **${state.username}** အတွက် စတင်ထည့်ပေးမည့် **Balance / Price (Ks)** ကို ဂဏန်းသီးသန့် ရိုက်ထည့်ပါ (ဥပမာ - 10000):`, { parse_mode: 'Markdown' });
+                return bot.sendMessage(chatId, `💰 **${state.username}** အတွက် စတင်ထည့်ပေးမည့် **Balance / Price (Ks)** ကို ဂဏန်းသီးသန့် ရိုက်ထည့်ပါ:`, { parse_mode: 'Markdown' });
             }
 
             if (state.status === 'ADMIN_ADD_RESELLER_BALANCE') {
                 if(!isAdmin(chatId)) return;
                 const initBalance = parseInt(text.trim());
-                if (isNaN(initBalance)) {
-                    return bot.sendMessage(chatId, "❌ ဂဏန်းသီးသန့်သာ ရိုက်ထည့်ပါ (ဥပမာ - 10000):");
-                }
-                const newReseller = {
-                    username: state.username,
-                    password: state.password,
-                    balance: initBalance
-                };
+                if (isNaN(initBalance)) return bot.sendMessage(chatId, "❌ ဂဏန်းသီးသန့်သာ ရိုက်ထည့်ပါ:");
+                const newReseller = { username: state.username, password: state.password, balance: initBalance };
                 resellers.push(newReseller);
                 saveResellers();
                 delete userStates[chatId];
@@ -481,7 +544,7 @@ function startBot() {
                 });
             }
 
-            // --- ADMIN EDIT RESELLER USERNAME ---
+            // --- ADMIN EDIT RESELLER ---
             if (state.status === 'ADMIN_EDIT_RESELLER_USER') {
                 if(!isAdmin(chatId)) return;
                 const oldUsername = state.targetReseller;
@@ -494,11 +557,8 @@ function startBot() {
                 if (oldUsername !== newUsername && resellers.some(r => r.username.toLowerCase() === newUsername.toLowerCase())) {
                     return bot.sendMessage(chatId, "❌ ဒီ Username ရှိပြီးသားဖြစ်နေပါတယ်။ တခြား Username ရိုက်ထည့်ပါ:");
                 }
-
                 resellers[rIndex].username = newUsername;
                 saveResellers();
-
-                // Update existing keys tagged with (R-oldUsername) on all servers
                 try {
                     const keys = await getAllKeysFromAllServers(k => k.name && k.name.includes(`(R-${oldUsername})`));
                     for (const k of keys) {
@@ -506,7 +566,6 @@ function startBot() {
                         await axiosClient.put(`${k._serverUrl}/access-keys/${k.id}/name`, { name: updatedKeyName });
                     }
                 } catch(e) {}
-
                 delete userStates[chatId];
                 return bot.sendMessage(chatId, `✅ **Username ပြောင်းလဲခြင်း အောင်မြင်ပါသည်!**\n\n👤 Old: \`${oldUsername}\`\n👤 New: \`${newUsername}\``, {
                     parse_mode: 'Markdown',
@@ -514,7 +573,6 @@ function startBot() {
                 });
             }
 
-            // --- ADMIN EDIT RESELLER PASSWORD ---
             if (state.status === 'ADMIN_EDIT_RESELLER_PASS') {
                 if(!isAdmin(chatId)) return;
                 const targetReseller = state.targetReseller;
@@ -534,14 +592,11 @@ function startBot() {
                 return;
             }
 
-            // --- ADMIN EDIT / SET RESELLER BALANCE ---
             if (state.status === 'ADMIN_EDIT_RESELLER_BAL') {
                 if(!isAdmin(chatId)) return;
                 const targetReseller = state.targetReseller;
                 const newBal = parseInt(text.trim());
-                if (isNaN(newBal)) {
-                    return bot.sendMessage(chatId, "❌ ဂဏန်းသီးသန့်သာ ရိုက်ထည့်ပါ (ဥပမာ - 50000):");
-                }
+                if (isNaN(newBal)) return bot.sendMessage(chatId, "❌ ဂဏန်းသီးသန့်သာ ရိုက်ထည့်ပါ:");
                 const rIndex = resellers.findIndex(r => r.username === targetReseller);
                 if (rIndex !== -1) {
                     resellers[rIndex].balance = newBal;
@@ -596,11 +651,12 @@ function startBot() {
                 return;
             }
             
+            // --- RESELLER CREATE KEY (OUTPUTS BOTH OUTLINE & HIDDIFY KEYS) ---
             if (state.status === 'RESELLER_ENTER_NAME') {
                  const { plan, reseller: rUsername, serverIndex } = userStates[chatId];
                  const customerName = text.trim().replace(/\|/g, '');
                  
-                 bot.sendMessage(chatId, "⏳ Generating Key...");
+                 bot.sendMessage(chatId, "⏳ Generating Keys...");
                  try {
                     const rIndex = resellers.findIndex(r => r.username === rUsername);
                     if(rIndex === -1 || resellers[rIndex].balance < plan.price) {
@@ -612,8 +668,12 @@ function startBot() {
                         const limitBytes = Math.floor(plan.gb * 1024 * 1024 * 1024);
                         const finalName = `${customerName} (R-${rUsername}) | ${expireDate}`;
                         const data = await createKeyOnServer(serverIndex, finalName, limitBytes);
-                        let finalUrl = formatAccessUrl(data.accessUrl, data._serverUrl); finalUrl += `#${encodeURIComponent(customerName)}`;
-                        bot.sendMessage(chatId, `✅ **Key Created!**\n\n👤 Customer: ${customerName}\n🖥️ Server: ${data._serverName}\n💰 Cost: ${plan.price} Ks\n💰 Remaining: ${resellers[rIndex].balance} Ks\n\n🔗 **Key:**\n<code>${finalUrl}</code>`, { 
+                        
+                        let outlineUrl = `${formatAccessUrl(data.accessUrl)}#${encodeURIComponent(customerName)}`;
+                        let subUrl = getHiddifySubUrl(data._serverUrl, data.id);
+
+                        const header = `✅ <b>Key Created!</b>\n\n👤 Customer: ${customerName}\n🖥️ Server: ${data._serverName}\n📅 Expire: ${expireDate}\n💰 Cost: ${plan.price} Ks\n💰 Remaining: ${resellers[rIndex].balance} Ks`;
+                        bot.sendMessage(chatId, formatDualKeyMessage(header, outlineUrl, subUrl), { 
                             parse_mode: 'HTML',
                             reply_markup: { keyboard: getResellerMenu(rUsername, resellers[rIndex].balance), resize_keyboard: true }
                         });
@@ -629,10 +689,8 @@ function startBot() {
                 if(!isAdmin(chatId)) return;
                 const amount = parseInt(text.trim());
                 if(isNaN(amount)) return bot.sendMessage(chatId, "❌ Invalid Amount. Enter number only.");
-                
                 const targetReseller = state.targetReseller;
                 const rIndex = resellers.findIndex(r => r.username === targetReseller);
-                
                 if(rIndex !== -1) {
                     resellers[rIndex].balance = parseInt(resellers[rIndex].balance) + amount;
                     saveResellers();
@@ -666,13 +724,11 @@ function startBot() {
                 const keyboard = plansToUse.map((p, i) => [{ text: `${p.days} Days - ${p.gb}GB - ${p.price}Ks`, callback_data: `resell_buy_${i}` }]); 
                 return bot.sendMessage(chatId, "📅 **Choose Reseller Plan:**", { parse_mode: 'Markdown', reply_markup: { inline_keyboard: keyboard } });
             }
-            
             if (text === BTN.resell_extend) {
                 bot.sendMessage(chatId, "🔎 Loading your users for extension...");
                 try {
                     const myKeys = await getAllKeysFromAllServers(k => k.name.includes(`(R-${rUser})`));
                     if(myKeys.length === 0) return bot.sendMessage(chatId, "❌ You have no users.");
-                    
                     let allButtons = [];
                     const servers = getServers();
                     myKeys.forEach(k => {
@@ -682,36 +738,31 @@ function startBot() {
                             allButtons.push([{ text: `👤 ${cleanName} (${k._serverName || 'Srv'})`, callback_data: `rchk_${srvIdx}_${k.id}` }]);
                         }
                     });
-
                     const chunkSize = 10; 
                     for (let i = 0; i < allButtons.length; i += chunkSize) {
                         const chunk = allButtons.slice(i, i + chunkSize);
-                        await bot.sendMessage(chatId, `⚙️ **Select User to Extend (Set ${Math.floor(i / chunkSize) + 1})**`, { 
-                            parse_mode: 'Markdown', 
-                            reply_markup: { inline_keyboard: chunk } 
-                        });
+                        await bot.sendMessage(chatId, `⚙️ **Select User to Extend (Set ${Math.floor(i / chunkSize) + 1})**`, { parse_mode: 'Markdown', reply_markup: { inline_keyboard: chunk } });
                     }
                 } catch(e) { bot.sendMessage(chatId, "⚠️ Server Error"); }
                 return;
             }
-
             if (text === BTN.resell_users) {
                 bot.sendMessage(chatId, "🔎 Checking your users...");
                 try {
                     const myKeys = await getAllKeysFromAllServers(k => k.name.includes(`(R-${rUser})`));
                     if(myKeys.length === 0) return bot.sendMessage(chatId, "❌ You haven't created any keys yet.");
-                    
-                    const chunkSize = 10;
+                    const chunkSize = 5;
                     for (let i = 0; i < myKeys.length; i += chunkSize) {
                         const chunk = myKeys.slice(i, i + chunkSize);
-                        let txt = `👥 **User List (Part ${Math.floor(i / chunkSize) + 1})**\n\n`;
+                        let txt = `👥 <b>User List (Part ${Math.floor(i / chunkSize) + 1})</b>\n\n`;
                         chunk.forEach(k => {
                             let cleanName = k.name.split('|')[0].replace(`(R-${rUser})`, '').trim();
-                            let expireDate = "Unknown";
-                            if(k.name.includes('|')) { expireDate = k.name.split('|').pop().trim(); }
-                            txt += `👤 ${cleanName} @ ${k._serverName || 'Server'}\n📅 Exp: ${expireDate}\n🔗 ${formatAccessUrl(k.accessUrl, k._serverUrl)}#${encodeURIComponent(cleanName)}\n\n`;
+                            let expireDate = k.name.includes('|') ? k.name.split('|').pop().trim() : "Unknown";
+                            let outlineUrl = `${formatAccessUrl(k.accessUrl)}#${encodeURIComponent(cleanName)}`;
+                            let subUrl = getHiddifySubUrl(k._serverUrl, k.id);
+                            txt += `👤 <b>${cleanName}</b> (${k._serverName || 'Server'}) | 📅 ${expireDate}\n🔵 Outline: <code>${outlineUrl}</code>\n${subUrl ? `🟣 Hiddify: <code>${subUrl}</code>\n` : ''}\n`;
                         });
-                        await bot.sendMessage(chatId, txt, { disable_web_page_preview: true });
+                        await bot.sendMessage(chatId, txt, { parse_mode: 'HTML', disable_web_page_preview: true });
                     }
                 } catch(e) { bot.sendMessage(chatId, "⚠️ Error fetching users."); }
                 return;
@@ -741,7 +792,7 @@ function startBot() {
             return;
         }
 
-        // --- MY KEY BUTTON (MATCHED BY TELEGRAM ID) ---
+        // --- MY KEY BUTTON (OUTPUTS BOTH OUTLINE & HIDDIFY KEYS) ---
         if (text === BTN.mykey) {
             bot.sendMessage(chatId, "🔎 Searching your keys by Telegram ID..."); 
             try { 
@@ -751,15 +802,17 @@ function startBot() {
                 for (const res of results) {
                     const { key, serverUrl, serverName } = res;
                     let cleanName = cleanDisplayName(key.name);
-                    let finalUrl = formatAccessUrl(key.accessUrl, serverUrl);
-                    finalUrl += `#${encodeURIComponent(cleanName)}`;
-                    await bot.sendMessage(chatId, `🔑 <b>My Key (${serverName}):</b>\n👤 Name: ${cleanName}\n<code>${finalUrl}</code>`, { parse_mode: 'HTML' }); 
+                    let outlineUrl = `${formatAccessUrl(key.accessUrl)}#${encodeURIComponent(cleanName)}`;
+                    let subUrl = getHiddifySubUrl(serverUrl, key.id);
+
+                    const header = `🔑 <b>My Key (${serverName})</b>\n👤 Name: ${cleanName}`;
+                    await bot.sendMessage(chatId, formatDualKeyMessage(header, outlineUrl, subUrl), { parse_mode: 'HTML' }); 
                 }
             } catch (e) { bot.sendMessage(chatId, "⚠️ Server Error"); }
             return;
         }
 
-        // --- ACCOUNT INFO / PACKAGE CHECK BUTTON (MATCHED BY TELEGRAM ID) ---
+        // --- ACCOUNT INFO / PACKAGE CHECK BUTTON ---
         if (text === BTN.info) {
             bot.sendMessage(chatId, "🔎 Checking Package Status..."); 
             try { 
@@ -806,7 +859,6 @@ function startBot() {
         // --- ADMIN PANEL ---
         if (text === "👮‍♂️ Admin Panel" && isAdmin(chatId)) {
             const servers = getServers();
-            
             let keyboard = [
                 [{ text: "📢 Broadcast Message", callback_data: "admin_broadcast" }], 
                 [{ text: "📊 DATABASE (Total Stats)", callback_data: "admin_db" }],
@@ -814,12 +866,10 @@ function startBot() {
                 [{ text: "➕ Add New Reseller", callback_data: "admin_add_reseller" }],
                 [{ text: "👥 Reseller Users", callback_data: "admin_resellers" }, { text: "💰 Reseller Topup", callback_data: "admin_topup" }]
             ];
-            
             servers.forEach((s, idx) => {
                 let sName = s.name || `Server ${idx + 1}`;
                 keyboard.push([{ text: `🖥️ ${sName}`, callback_data: `admin_srv_${idx}` }]);
             });
-
             bot.sendMessage(chatId, "🎛 **Admin Control Panel**\n\nSelect an option to manage:", { parse_mode: 'Markdown', reply_markup: { inline_keyboard: keyboard } });
             return;
         }
@@ -831,6 +881,7 @@ function startBot() {
         const userFullName = `${q.from.first_name}`.trim();
         const adminName = q.from.first_name; 
 
+        // --- TRIAL KEY CREATION (OUTPUTS BOTH OUTLINE & HIDDIFY KEYS) ---
         if (data.startsWith('trial_srv_')) {
             if (!TRIAL_ENABLED) return bot.sendMessage(chatId, "Trial Disabled.");
             if (claimedUsers.includes(chatId)) return bot.sendMessage(chatId, "Already claimed.");
@@ -844,13 +895,14 @@ function startBot() {
                 const limitBytes = Math.floor(TRIAL_GB * 1024 * 1024 * 1024);
                 
                 const createdData = await createKeyOnServer(serverIndex, name, limitBytes);
-                
                 claimedUsers.push(chatId); fs.writeFileSync(CLAIM_FILE, JSON.stringify(claimedUsers));
-                let finalUrl = formatAccessUrl(createdData.accessUrl, createdData._serverUrl); 
-                finalUrl += `#${encodeURIComponent(cleanDisplayName(name))}`;
+                
+                let outlineUrl = `${formatAccessUrl(createdData.accessUrl)}#${encodeURIComponent(cleanDisplayName(name))}`;
+                let subUrl = getHiddifySubUrl(createdData._serverUrl, createdData.id);
                 
                 bot.deleteMessage(chatId, q.message.message_id);
-                bot.sendMessage(chatId, `🎉 <b>Free Trial Created!</b>\n\n👤 Name: ${userFullName}\n🖥️ Server: ${createdData._serverName}\n📅 Duration: ${TRIAL_DAYS} Days\n📦 Data: ${TRIAL_GB} GB\n📅 Expire: ${expireDate}\n\n🔗 <b>Key:</b>\n<code>${finalUrl}</code>`, { parse_mode: 'HTML' }); 
+                const header = `🎉 <b>Free Trial Created!</b>\n\n👤 Name: ${userFullName}\n🖥️ Server: ${createdData._serverName}\n📅 Duration: ${TRIAL_DAYS} Days\n📦 Data: ${TRIAL_GB} GB\n📅 Expire: ${expireDate}`;
+                bot.sendMessage(chatId, formatDualKeyMessage(header, outlineUrl, subUrl), { parse_mode: 'HTML' }); 
             } catch (e) { bot.sendMessage(chatId, "❌ Error creating test key."); }
             return;
         }
@@ -876,7 +928,6 @@ function startBot() {
         if (data.startsWith('rsrv_')) {
             const rUser = resellerSessions[chatId];
             if (!rUser) return bot.sendMessage(chatId, "❌ Session Expired.");
-            
             const serverIndex = parseInt(data.split('_')[1]);
             if (!userStates[chatId] || userStates[chatId].status !== 'RESELLER_SELECT_SERVER') {
                  return bot.sendMessage(chatId, "❌ Flow Error. Please start over.");
@@ -884,9 +935,8 @@ function startBot() {
             userStates[chatId].serverIndex = serverIndex;
             userStates[chatId].status = 'RESELLER_ENTER_NAME';
             const p = userStates[chatId].plan;
-            
             bot.deleteMessage(chatId, q.message.message_id);
-            bot.sendMessage(chatId, `👤 **Enter Customer Name:**\n(Plan: ${p.days} Days / ${p.gb} GB)\n(Server Selected)`, { parse_mode: 'Markdown', reply_markup: { force_reply: true } });
+            bot.sendMessage(chatId, `👤 **Enter Customer Name:**\n(Plan: ${p.days} Days / ${p.gb} GB)`, { parse_mode: 'Markdown', reply_markup: { force_reply: true } });
             return;
         }
 
@@ -919,7 +969,6 @@ function startBot() {
                 targetServerIndex: serverIdx,
                 targetServerName: sName
             }; 
-            
             bot.deleteMessage(chatId, q.message.message_id);
             bot.sendMessage(chatId, `✅ **Plan:** ${p.days} Days (${p.gb}GB)\n🖥️ **Server:** ${sName}\n💰 **Price:** ${p.price} Ks\n\n💸 **Payments:**\n${payTxt}\n⚠️ ငွေလွှဲပြီးပါက ပြေစာ (Screenshot) ပို့ပေးပါ။`, {parse_mode: 'Markdown'}); 
             return;
@@ -956,7 +1005,6 @@ function startBot() {
                 return;
             }
 
-            // --- SHOW RESELLERS LIST ---
             if (data === 'admin_resellers') {
                 if (!resellers || resellers.length === 0) return bot.sendMessage(chatId, "❌ No resellers registered.");
                 let keyboard = [];
@@ -967,82 +1015,52 @@ function startBot() {
                 return;
             }
 
-            // --- SELECTED RESELLER MANAGEMENT MENU (EDIT / DELETE / VIEW KEYS) ---
             if (data.startsWith('admin_rmenu_')) {
                 const targetReseller = data.replace('admin_rmenu_', '');
                 const reseller = resellers.find(r => r.username === targetReseller);
                 if (!reseller) return bot.sendMessage(chatId, "❌ Reseller မတွေ့ပါ။");
 
-                const msg = `👤 **Reseller Details & Management**\n` +
-                            `--------------------------------\n` +
-                            `🆔 **Username:** \`${reseller.username}\`\n` +
-                            `🔑 **Password:** \`${reseller.password}\`\n` +
-                            `💰 **Balance:** ${reseller.balance} Ks\n\n` +
-                            `ပြုလုပ်လိုသည့် လုပ်ဆောင်ချက်ကို ရွေးချယ်ပါ-`;
-
+                const msg = `👤 **Reseller Details & Management**\n--------------------------------\n🆔 **Username:** \`${reseller.username}\`\n🔑 **Password:** \`${reseller.password}\`\n💰 **Balance:** ${reseller.balance} Ks\n\nပြုလုပ်လိုသည့် လုပ်ဆောင်ချက်ကို ရွေးချယ်ပါ-`;
                 const kb = [
-                    [
-                        { text: "✏️ Edit Username", callback_data: `red_user_${reseller.username}` },
-                        { text: "🔑 Edit Password", callback_data: `red_pass_${reseller.username}` }
-                    ],
-                    [
-                        { text: "💰 Set / Edit Balance", callback_data: `red_bal_${reseller.username}` },
-                        { text: "👥 View Created Keys", callback_data: `admin_rlist_${reseller.username}` }
-                    ],
-                    [
-                        { text: "🗑️ Delete Reseller", callback_data: `red_del_confirm_${reseller.username}` }
-                    ],
-                    [
-                        { text: "🔙 Back to Resellers", callback_data: "admin_resellers" }
-                    ]
+                    [{ text: "✏️ Edit Username", callback_data: `red_user_${reseller.username}` }, { text: "🔑 Edit Password", callback_data: `red_pass_${reseller.username}` }],
+                    [{ text: "💰 Set / Edit Balance", callback_data: `red_bal_${reseller.username}` }, { text: "👥 View Created Keys", callback_data: `admin_rlist_${reseller.username}` }],
+                    [{ text: "🗑️ Delete Reseller", callback_data: `red_del_confirm_${reseller.username}` }],
+                    [{ text: "🔙 Back to Resellers", callback_data: "admin_resellers" }]
                 ];
-
                 bot.sendMessage(chatId, msg, { parse_mode: 'Markdown', reply_markup: { inline_keyboard: kb } });
                 return;
             }
 
-            // --- EDIT RESELLER USERNAME PROMPT ---
             if (data.startsWith('red_user_')) {
                 const targetReseller = data.replace('red_user_', '');
-                userStates[chatId] = { status: 'ADMIN_EDIT_RESELLER_USER', targetReseller: targetReseller };
+                userStates[chatId] = { status: 'ADMIN_EDIT_RESELLER_USER', targetReseller };
                 bot.sendMessage(chatId, `✏️ **Edit Username (${targetReseller})**\n\nပြောင်းလဲလိုသည့် **Username အသစ်** ကို ရိုက်ထည့်ပါ:`, { parse_mode: 'Markdown', reply_markup: { force_reply: true } });
                 return;
             }
 
-            // --- EDIT RESELLER PASSWORD PROMPT ---
             if (data.startsWith('red_pass_')) {
                 const targetReseller = data.replace('red_pass_', '');
-                userStates[chatId] = { status: 'ADMIN_EDIT_RESELLER_PASS', targetReseller: targetReseller };
+                userStates[chatId] = { status: 'ADMIN_EDIT_RESELLER_PASS', targetReseller };
                 bot.sendMessage(chatId, `🔑 **Edit Password (${targetReseller})**\n\nပြောင်းလဲလိုသည့် **Password အသစ်** ကို ရိုက်ထည့်ပါ:`, { parse_mode: 'Markdown', reply_markup: { force_reply: true } });
                 return;
             }
 
-            // --- EDIT RESELLER BALANCE PROMPT ---
             if (data.startsWith('red_bal_')) {
                 const targetReseller = data.replace('red_bal_', '');
-                userStates[chatId] = { status: 'ADMIN_EDIT_RESELLER_BAL', targetReseller: targetReseller };
+                userStates[chatId] = { status: 'ADMIN_EDIT_RESELLER_BAL', targetReseller };
                 bot.sendMessage(chatId, `💰 **Set Balance (${targetReseller})**\n\nထားရှိလိုသည့် **Balance (Ks)** ပမာဏအသစ်ကို ဂဏန်းသီးသန့် ရိုက်ထည့်ပါ:`, { parse_mode: 'Markdown', reply_markup: { force_reply: true } });
                 return;
             }
 
-            // --- DELETE RESELLER CONFIRMATION ---
             if (data.startsWith('red_del_confirm_')) {
                 const targetReseller = data.replace('red_del_confirm_', '');
                 bot.sendMessage(chatId, `⚠️ **သတိပေးချက်!**\n\nReseller **\`${targetReseller}\`** ကို အပြီးတိုင် ဖျက်ပစ်ရန် သေချာပါသလား?`, {
                     parse_mode: 'Markdown',
-                    reply_markup: {
-                        inline_keyboard: [
-                            [
-                                { text: "✅ Yes, Delete", callback_data: `red_del_exec_${targetReseller}` },
-                                { text: "❌ Cancel", callback_data: `admin_rmenu_${targetReseller}` }
-                            ]
-                        ]
-                    }
+                    reply_markup: { inline_keyboard: [[{ text: "✅ Yes, Delete", callback_data: `red_del_exec_${targetReseller}` }, { text: "❌ Cancel", callback_data: `admin_rmenu_${targetReseller}` }]] }
                 });
                 return;
             }
 
-            // --- EXECUTE DELETE RESELLER ---
             if (data.startsWith('red_del_exec_')) {
                 const targetReseller = data.replace('red_del_exec_', '');
                 const rIndex = resellers.findIndex(r => r.username === targetReseller);
@@ -1057,7 +1075,6 @@ function startBot() {
                 return;
             }
 
-            // --- VIEW RESELLER CREATED KEYS ---
             if (data.startsWith('admin_rlist_')) {
                 const targetReseller = data.replace('admin_rlist_', '');
                 bot.sendMessage(chatId, `🔎 Finding users for **${targetReseller}**...`, { parse_mode: 'Markdown' });
@@ -1065,7 +1082,6 @@ function startBot() {
                     const keys = await getAllKeysFromAllServers(k => k.name.includes(`(R-${targetReseller})`));
                     keys.sort((a,b) => parseInt(a.id) - parseInt(b.id)); 
                     if (keys.length === 0) return bot.sendMessage(chatId, "❌ No users found for this reseller.");
-
                     const chunkSize = 10;
                     const servers = getServers();
                     for (let i = 0; i < keys.length; i += chunkSize) {
@@ -1079,7 +1095,7 @@ function startBot() {
                             let btnName = `[${sName}] ${name}`;
                             if(btnName.length > 25) btnName = btnName.substring(0,25)+"..";
                             const srvIdx = servers.findIndex(s => s.url === k._serverUrl);
-                            if(srvIdx !== -1) { kb.push([{ text: btnName, callback_data: `chk_${srvIdx}_${k.id}` }]); }
+                            if(srvIdx !== -1) kb.push([{ text: btnName, callback_data: `chk_${srvIdx}_${k.id}` }]);
                         });
                         await bot.sendMessage(chatId, txt, { parse_mode: 'Markdown', reply_markup: { inline_keyboard: kb } });
                     }
@@ -1090,8 +1106,7 @@ function startBot() {
             if (data === 'admin_db') {
                 bot.answerCallbackQuery(q.id, { text: "Calculating Stats..." });
                 const servers = getServers();
-                let totalKeys = 0;
-                let totalBytes = 0;
+                let totalKeys = 0; let totalBytes = 0;
                 try {
                     const promises = servers.map(async (srv) => {
                         try {
@@ -1129,7 +1144,7 @@ function startBot() {
                             let btnName = `[${k._serverName}] ${name}`; 
                             if(btnName.length > 25) btnName = btnName.substring(0,25)+".."; 
                             const srvIdx = servers.findIndex(s => s.url === k._serverUrl);
-                            if(srvIdx !== -1) { kb.push([{ text: btnName, callback_data: `chk_${srvIdx}_${k.id}` }]); }
+                            if(srvIdx !== -1) kb.push([{ text: btnName, callback_data: `chk_${srvIdx}_${k.id}` }]);
                         }); 
                         await bot.sendMessage(chatId, txt, { parse_mode: 'Markdown', reply_markup: { inline_keyboard: kb } }); 
                     }
@@ -1166,13 +1181,8 @@ function startBot() {
 
              if (data.startsWith('chk_')) { 
                 const parts = data.split('_');
-                let serverIndex = -1;
-                let kid = parts[1];
-
-                if (parts.length === 3) {
-                    serverIndex = parseInt(parts[1]);
-                    kid = parts[2];
-                }
+                let serverIndex = -1; let kid = parts[1];
+                if (parts.length === 3) { serverIndex = parseInt(parts[1]); kid = parts[2]; }
 
                 try { 
                     let result = null;
@@ -1186,35 +1196,30 @@ function startBot() {
                                     axiosClient.get(`${srv.url}/metrics/transfer`)
                                 ]);
                                 const key = kRes.data.accessKeys.find(k => String(k.id) === String(kid));
-                                if (key) {
-                                    result = { key, metrics: mRes.data, serverUrl: srv.url, serverName: srv.name };
-                                }
-                            } catch (e) { console.log("Specific server fetch error"); }
+                                if (key) result = { key, metrics: mRes.data, serverUrl: srv.url, serverName: srv.name };
+                            } catch (e) {}
                         }
-                    } else {
-                         result = await findKeyInAllServers(kid);
-                    }
+                    } else { result = await findKeyInAllServers(kid); }
 
                     if(!result) return bot.sendMessage(chatId, "Key not found or Server Error"); 
-                    
-                    const { key, metrics, serverName } = result;
+                    const { key, metrics, serverName, serverUrl } = result;
                     const rawUsage = metrics.bytesTransferredByUserId[key.id] || 0; 
                     const rawLimit = key.dataLimit ? key.dataLimit.bytes : 0; 
-                    
                     const { displayUsed, displayLimit } = getDisplayData(key.id, rawUsage, rawLimit);
                     const remaining = displayLimit > 0 ? displayLimit - displayUsed : 0;
 
                     let cleanName = key.name; let expireDate = "N/A"; 
-                    if (key.name.includes('|')) { const parts = key.name.split('|'); cleanName = parts[0].trim(); expireDate = parts[parts.length-1].trim(); } 
-                    
+                    if (key.name.includes('|')) { const nParts = key.name.split('|'); cleanName = nParts[0].trim(); expireDate = nParts[nParts.length-1].trim(); } 
                     let statusIcon = "🟢"; let statusText = "Active"; 
-                    if (rawLimit === 0 || cleanName.startsWith("🔴")) { 
-                        statusIcon = "🔴"; statusText = "Blocked/OFF"; 
-                    } 
+                    if (rawLimit === 0 || cleanName.startsWith("🔴")) { statusIcon = "🔴"; statusText = "Blocked/OFF"; } 
                     else if (isExpired(expireDate)) { statusIcon = "🔴"; statusText = "Expired"; } 
                     
-                    let percent = displayLimit > 0 ? Math.min((displayUsed / displayLimit) * 100, 100) : 0; const barLength = 10; const fill = Math.round((percent / 100) * barLength); const bar = "░".repeat(barLength).split('').map((c, i) => i < fill ? "█" : c).join(''); 
-                    const msg = `👮 User Management\n---------------------\n👤 Name: ${cleanName}\n🖥️ Server: ${serverName}\n📡 Status: ${statusIcon} ${statusText}\n⏳ Remaining: ${getDaysRemaining(expireDate)}\n⬇️ Used: ${formatBytes(displayUsed)}\n🎁 Free: ${displayLimit ? formatBytes(remaining) : 'Unl'}\n📅 Expire: ${expireDate}\n\n${bar} ${percent.toFixed(1)}%`; 
+                    let percent = displayLimit > 0 ? Math.min((displayUsed / displayLimit) * 100, 100) : 0; 
+                    const barLength = 10; const fill = Math.round((percent / 100) * barLength); 
+                    const bar = "░".repeat(barLength).split('').map((c, i) => i < fill ? "█" : c).join(''); 
+                    
+                    const subUrl = getHiddifySubUrl(serverUrl, key.id);
+                    const msg = `👮 User Management\n---------------------\n👤 Name: ${cleanName}\n🖥️ Server: ${serverName}\n📡 Status: ${statusIcon} ${statusText}\n⏳ Remaining: ${getDaysRemaining(expireDate)}\n⬇️ Used: ${formatBytes(displayUsed)}\n🎁 Free: ${displayLimit ? formatBytes(remaining) : 'Unl'}\n📅 Expire: ${expireDate}\n\n${bar} ${percent.toFixed(1)}%\n${subUrl ? `\n🟣 Hiddify Link:\n${subUrl}` : ''}`; 
                     bot.sendMessage(chatId, msg, { reply_markup: { inline_keyboard: [[{ text: "⏳ RENEW / EXTEND", callback_data: `adm_ext_${key.id}` }], [{ text: "🗑️ DELETE", callback_data: `del_${key.id}` }]] } }); 
                 } catch(e) {} 
             } 
@@ -1240,9 +1245,7 @@ function startBot() {
                     const finalLimitBytes = currentRaw + planBytes;
                     let newDate = getMyanmarDate(p.days);
 
-                    let cleanName = key.name.split('|')[0].trim();
-                    cleanName = cleanName.replace(/^🔴\s*\[BLOCKED\]\s*/, '').replace(/^🔴\s*/, '');
-                    
+                    let cleanName = key.name.split('|')[0].trim().replace(/^🔴\s*\[BLOCKED\]\s*/, '').replace(/^🔴\s*/, '');
                     await axiosClient.put(`${serverUrl}/access-keys/${keyId}/name`, { name: `${cleanName} | ${newDate}` });
                     await axiosClient.put(`${serverUrl}/access-keys/${keyId}/data-limit`, { limit: { bytes: finalLimitBytes } });
                     
@@ -1260,6 +1263,8 @@ function startBot() {
                     } else { bot.sendMessage(chatId, "Key not found"); }
                 } catch(e){}
             } 
+
+            // --- ADMIN APPROVE ORDER (OUTPUTS BOTH OUTLINE & HIDDIFY KEYS) ---
             if (data.startsWith('approve_')) { 
                 const buyerId = data.split('_')[1]; 
                 if (!userStates[buyerId]) return bot.answerCallbackQuery(q.id, { text: "⚠️ Processed!", show_alert: true });
@@ -1272,10 +1277,11 @@ function startBot() {
                     let finalName = `${name.replace(/\|/g,'').trim()} ${username ? '@'+username : ''} [ID:${buyerId}] | ${expireDate}`; 
                     
                     const createdData = await createKeyOnServer(targetServerIndex, finalName, limit);
-                    
-                    let finalUrl = formatAccessUrl(createdData.accessUrl, createdData._serverUrl); 
-                    finalUrl += `#${encodeURIComponent(cleanDisplayName(finalName))}`;
-                    bot.sendMessage(buyerId, `🎉 <b>Purchase Success!</b>\n\n👤 Name: ${name}\n🖥️ Server: ${createdData._serverName}\n📅 Expire: ${expireDate}\n\n🔗 <b>Key:</b>\n<code>${finalUrl}</code>`, { parse_mode: 'HTML' }); 
+                    let outlineUrl = `${formatAccessUrl(createdData.accessUrl)}#${encodeURIComponent(cleanDisplayName(finalName))}`;
+                    let subUrl = getHiddifySubUrl(createdData._serverUrl, createdData.id);
+
+                    const header = `🎉 <b>Purchase Success!</b>\n\n👤 Name: ${name}\n🖥️ Server: ${createdData._serverName}\n📅 Expire: ${expireDate}`;
+                    bot.sendMessage(buyerId, formatDualKeyMessage(header, outlineUrl, subUrl), { parse_mode: 'HTML' }); 
                     delete userStates[buyerId]; 
                 } catch(e) { bot.sendMessage(ADMIN_IDS[0], "❌ Error creating key on selected server."); } 
             } 
@@ -1295,10 +1301,8 @@ function startBot() {
             const rUser = resellerSessions[chatId];
             if (!rUser) return bot.answerCallbackQuery(q.id, { text: "Session Expired.", show_alert: true });
             const parts = data.split('_');
-            const srvIdx = parseInt(parts[1]);
-            const keyId = parts[2];
-            const servers = getServers();
-            const targetServer = servers[srvIdx];
+            const srvIdx = parseInt(parts[1]); const keyId = parts[2];
+            const servers = getServers(); const targetServer = servers[srvIdx];
             if (!targetServer) return bot.sendMessage(chatId, "⚠️ Server Error.");
             try { 
                 const [kRes, mRes] = await Promise.all([
@@ -1310,7 +1314,6 @@ function startBot() {
                 if(!key.name.includes(`(R-${rUser})`)) return bot.sendMessage(chatId, "⚠️ Access Denied. Not your user.");
                 const rawUsage = mRes.data.bytesTransferredByUserId[key.id] || 0; 
                 const rawLimit = key.dataLimit ? key.dataLimit.bytes : 0; 
-                
                 const { displayUsed, displayLimit } = getDisplayData(key.id, rawUsage, rawLimit);
 
                 let cleanName = key.name; let expireDate = "N/A"; 
@@ -1337,10 +1340,8 @@ function startBot() {
             const rUser = resellerSessions[chatId];
             if (!rUser) return bot.answerCallbackQuery(q.id, { text: "Session Expired.", show_alert: true });
             const parts = data.split('_');
-            const srvIdx = parseInt(parts[1]);
-            const keyId = parts[2];
-            const servers = getServers();
-            const targetServer = servers[srvIdx];
+            const srvIdx = parseInt(parts[1]); const keyId = parts[2];
+            const servers = getServers(); const targetServer = servers[srvIdx];
             try {
                 const kRes = await axiosClient.get(`${targetServer.url}/access-keys`);
                 const key = kRes.data.accessKeys.find(k => String(k.id) === String(keyId));
@@ -1358,8 +1359,7 @@ function startBot() {
             const rUser = resellerSessions[chatId];
             if (!rUser) return bot.answerCallbackQuery(q.id, { text: "Session Expired.", show_alert: true });
             const parts = data.split('_');
-            const srvIdx = parts[1]; 
-            const keyId = parts[2];
+            const srvIdx = parts[1]; const keyId = parts[2];
             const plansToUse = (config.reseller_plans && config.reseller_plans.length > 0) ? config.reseller_plans : config.plans;
             const keyboard = plansToUse.map((p, i) => [{ text: `+${p.days} Days (${p.gb}GB) - ${p.price}Ks`, callback_data: `rxp_${srvIdx}_${keyId}_${i}` }]);
             bot.sendMessage(chatId, "📅 **Choose Extension Plan:**", { parse_mode: 'Markdown', reply_markup: { inline_keyboard: keyboard } });
@@ -1369,11 +1369,8 @@ function startBot() {
             const rUser = resellerSessions[chatId];
             if (!rUser) return bot.answerCallbackQuery(q.id, { text: "Session Expired.", show_alert: true });
             const parts = data.split('_'); 
-            const srvIdx = parseInt(parts[1]);
-            const keyId = parts[2]; 
-            const planIdx = parseInt(parts[3]);
-            const servers = getServers();
-            const targetServer = servers[srvIdx];
+            const srvIdx = parseInt(parts[1]); const keyId = parts[2]; const planIdx = parseInt(parts[3]);
+            const servers = getServers(); const targetServer = servers[srvIdx];
             const plansToUse = (config.reseller_plans && config.reseller_plans.length > 0) ? config.reseller_plans : config.plans;
             const p = plansToUse[planIdx];
             const resellerIdx = resellers.findIndex(r => r.username === rUser);
@@ -1397,9 +1394,7 @@ function startBot() {
                 resellers[resellerIdx].balance -= parseInt(p.price);
                 saveResellers();
 
-                let cleanName = key.name.split('|')[0].trim();
-                cleanName = cleanName.replace(/^🔴\s*\[BLOCKED\]\s*/, '').replace(/^🔴\s*/, '');
-                
+                let cleanName = key.name.split('|')[0].trim().replace(/^🔴\s*\[BLOCKED\]\s*/, '').replace(/^🔴\s*/, '');
                 await axiosClient.put(`${targetServer.url}/access-keys/${keyId}/name`, { name: `${cleanName} | ${newDate}` });
                 await axiosClient.put(`${targetServer.url}/access-keys/${keyId}/data-limit`, { limit: { bytes: finalLimitBytes } });
                 
@@ -1426,7 +1421,6 @@ function startBot() {
     async function runGuardian() { 
         if (isGuardianRunning) return;
         isGuardianRunning = true;
-
         try { 
             const keys = await getAllKeysFromAllServers();
             const now = Date.now(); 
@@ -1449,14 +1443,12 @@ function startBot() {
                         if (limit !== 0) { await axiosClient.put(`${serverUrl}/access-keys/${key.id}/data-limit`, { limit: { bytes: 0 } }); }
                         continue; 
                     }
-
                     if (isTrial && (expiredStatus || (limit > 0 && usage >= limit))) { 
                         await axiosClient.delete(`${serverUrl}/access-keys/${key.id}`); 
                         const reason = expiredStatus ? "Trial Expired" : "Trial Data Limit"; 
                         ADMIN_IDS.forEach(aid => bot.sendMessage(aid, `🗑️ **TRIAL DELETED**\n\n👤 Name: ${sanitizeText(key.name)}\n⚠️ Reason: ${reason}`, {parse_mode: 'Markdown'})); 
                         continue; 
                     } 
-
                     if (!isTrial) {
                         if (expiredStatus) {
                             const expireMoment = moment.tz(expireDateStr, "YYYY-MM-DD", "Asia/Yangon").startOf('day');
@@ -1487,18 +1479,15 @@ function startBot() {
                     }
                 } catch (innerError) { continue; }
             } 
-        } catch (e) { console.log("Guardian Error", e.message); } 
+        } catch (e) {} 
         finally { isGuardianRunning = false; }
     }
     setInterval(runGuardian, 20000); 
 }
 EOF
 
-# 5. Restart Bot with PM2
 cd /root/vpn-shop
-pm2 start bot.js --name "vpn-shop"
+SERVER_IP="$SERVER_PUBLIC_IP" pm2 start bot.js --name "vpn-shop" --update-env
 pm2 save
 
-echo -e "${GREEN}==========================================${NC}"
-echo -e "${GREEN} BACKEND UPDATED SUCCESSFULLY! ${NC}"
-echo -e "${GREEN}==========================================${NC}"
+echo -e "${GREEN}=== STEP 1 COMPLETE (Backend & Hiddify Sub Server Running) ===${NC}"
