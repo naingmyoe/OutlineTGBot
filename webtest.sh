@@ -6,7 +6,7 @@ YELLOW='\033[1;33m'
 RED='\033[0;31m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Frontend Update (Modern Responsive UI + Drawer) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Frontend Update (UI Fixes + Editable Servers) ===${NC}"
 
 # 1. Check Root
 if [ "$EUID" -ne 0 ]; then
@@ -157,17 +157,17 @@ cat << 'EOF' > /var/www/html/index.html
             
             <!-- Top Sticky Header -->
             <header class="sticky top-0 z-30 bg-white/80 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-8 py-3.5 flex items-center justify-between gap-4">
-                <div class="flex items-center gap-3">
-                    <button onclick="openDrawer()" class="lg:hidden p-2.5 -ml-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition">
+                <div class="flex items-center gap-3 min-w-0">
+                    <button onclick="openDrawer()" class="lg:hidden p-2.5 -ml-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition shrink-0">
                         <i data-lucide="menu" class="w-6 h-6"></i>
                     </button>
-                    <div>
-                        <h2 id="page-title" class="text-lg sm:text-xl font-bold text-slate-900">Dashboard</h2>
-                        <p id="page-subtitle" class="text-xs text-slate-500 hidden sm:block">Monitor keys, bandwidth usage, and active servers</p>
+                    <div class="min-w-0">
+                        <h2 id="page-title" class="text-lg sm:text-xl font-bold text-slate-900 truncate">Dashboard</h2>
+                        <p id="page-subtitle" class="text-xs text-slate-500 hidden sm:block truncate">Monitor keys, bandwidth usage, and active servers</p>
                     </div>
                 </div>
 
-                <div class="flex items-center gap-2.5">
+                <div class="flex items-center gap-2.5 shrink-0">
                     <button onclick="refreshData(true)" class="p-2.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl transition border border-slate-200 bg-white" title="Sync Now">
                         <i data-lucide="refresh-cw" id="sync-icon" class="w-4 h-4"></i>
                     </button>
@@ -261,24 +261,30 @@ cat << 'EOF' > /var/www/html/index.html
                 <div id="view-server" class="view-section hidden space-y-6">
                     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
                         <!-- Outline Servers -->
-                        <div class="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-5">
+                        <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
                             <div class="flex items-center justify-between">
                                 <h4 class="text-sm font-bold text-slate-900 flex items-center gap-2">
                                     <span class="p-2 bg-indigo-50 text-indigo-600 rounded-lg"><i data-lucide="network" class="w-4 h-4"></i></span>
                                     Outline API Servers
                                 </h4>
+                                <span class="text-[11px] text-slate-400 font-medium">Tap server to edit</span>
                             </div>
-                            <div class="space-y-3 bg-slate-50 p-4 rounded-xl border border-slate-200/60">
-                                <input type="text" id="new-server-name" class="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-500" placeholder="Server Name (e.g. SG-01)">
-                                <input type="password" id="new-server-url" class="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-sm outline-none font-mono focus:ring-2 focus:ring-indigo-500" placeholder="API URL (https://...)">
-                                <button onclick="addServer()" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-2.5 rounded-xl text-sm font-bold shadow-sm transition">Add Server</button>
+                            <div class="space-y-2.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200/60">
+                                <div class="flex flex-col sm:flex-row gap-2">
+                                    <input type="text" id="new-server-name" class="sm:w-1/3 p-2.5 bg-white border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-500" placeholder="Name (SG-01)">
+                                    <input type="text" id="new-server-url" class="flex-1 p-2.5 bg-white border border-slate-200 rounded-xl text-sm outline-none font-mono focus:ring-2 focus:ring-indigo-500" placeholder="API URL (https://...)">
+                                </div>
+                                <div class="flex items-center justify-end gap-2">
+                                    <button onclick="cancelEditServer()" id="btn-cancel-server" class="hidden px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold transition">Cancel</button>
+                                    <button onclick="addServer()" id="btn-add-server" class="w-full sm:w-auto px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs transition">Add Server</button>
+                                </div>
                             </div>
                             <div id="server-list-container" class="space-y-2.5"></div>
                         </div>
 
                         <!-- Domain Mappings & Port -->
                         <div class="space-y-6">
-                            <div class="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+                            <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
                                 <h4 class="text-sm font-bold text-slate-900 flex items-center gap-2">
                                     <span class="p-2 bg-emerald-50 text-emerald-600 rounded-lg"><i data-lucide="globe" class="w-4 h-4"></i></span>
                                     Domain Mappings (IP Masking)
@@ -286,12 +292,12 @@ cat << 'EOF' > /var/www/html/index.html
                                 <div class="flex flex-col sm:flex-row gap-2">
                                     <input type="text" id="map-ip" class="flex-1 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500" placeholder="Server IP">
                                     <input type="text" id="map-domain" class="flex-1 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500" placeholder="Domain (sg.example.com)">
-                                    <button onclick="addDomainMap()" class="bg-slate-900 hover:bg-indigo-600 text-white px-5 py-2.5 rounded-xl text-sm font-bold transition">Add</button>
+                                    <button onclick="addDomainMap()" class="w-full sm:w-auto shrink-0 bg-slate-900 hover:bg-indigo-600 text-white px-5 py-2.5 rounded-xl text-xs font-bold transition">Add</button>
                                 </div>
                                 <div id="domain-map-list" class="space-y-2"></div>
                             </div>
 
-                            <div class="bg-white p-6 rounded-2xl border border-amber-200/80 shadow-xs">
+                            <div class="bg-white p-5 sm:p-6 rounded-2xl border border-amber-200/80 shadow-xs">
                                 <h4 class="text-sm font-bold text-amber-800 flex items-center gap-2 mb-3">
                                     <span class="p-2 bg-amber-50 text-amber-600 rounded-lg"><i data-lucide="plug" class="w-4 h-4"></i></span>
                                     Web Panel Port
@@ -306,7 +312,7 @@ cat << 'EOF' > /var/www/html/index.html
                 <!-- VIEW 3: BOT CONFIG -->
                 <div id="view-bot" class="view-section hidden space-y-6">
                     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        <div class="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+                        <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
                             <h4 class="text-sm font-bold text-slate-900 flex items-center gap-2">
                                 <span class="p-2 bg-indigo-50 text-indigo-600 rounded-lg"><i data-lucide="cpu" class="w-4 h-4"></i></span>
                                 Telegram Credentials
@@ -331,7 +337,7 @@ cat << 'EOF' > /var/www/html/index.html
                             </div>
                         </div>
 
-                        <div class="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-5">
+                        <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-5">
                             <div>
                                 <h4 class="text-sm font-bold text-slate-900 mb-3">User Menu Buttons</h4>
                                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -361,31 +367,31 @@ cat << 'EOF' > /var/www/html/index.html
                 <div id="view-reseller" class="view-section hidden space-y-6">
                     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
                         <!-- Reseller Accounts -->
-                        <div class="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+                        <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
                             <h4 class="text-sm font-bold text-purple-700 flex items-center gap-2">
                                 <span class="p-2 bg-purple-50 text-purple-600 rounded-lg"><i data-lucide="users" class="w-4 h-4"></i></span>
                                 Reseller Accounts
                             </h4>
-                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-purple-50/50 p-3 rounded-xl border border-purple-100">
-                                <input type="text" id="resell-user" class="p-2.5 bg-white border border-purple-200 rounded-xl text-sm outline-none" placeholder="Username">
-                                <input type="text" id="resell-pass" class="p-2.5 bg-white border border-purple-200 rounded-xl text-sm outline-none" placeholder="Password">
-                                <input type="number" id="resell-bal" class="p-2.5 bg-white border border-purple-200 rounded-xl text-sm outline-none" placeholder="Balance (Ks)">
-                                <button onclick="addReseller()" id="btn-add-reseller" class="sm:col-span-3 bg-purple-600 hover:bg-purple-700 text-white py-2.5 rounded-xl text-sm font-bold shadow-sm transition">Add Reseller</button>
+                            <div class="flex flex-col sm:flex-row gap-2 bg-purple-50/50 p-3 rounded-xl border border-purple-100">
+                                <input type="text" id="resell-user" class="flex-1 min-w-0 p-2.5 bg-white border border-purple-200 rounded-xl text-sm outline-none" placeholder="Username">
+                                <input type="text" id="resell-pass" class="flex-1 min-w-0 p-2.5 bg-white border border-purple-200 rounded-xl text-sm outline-none" placeholder="Password">
+                                <input type="number" id="resell-bal" class="sm:w-28 p-2.5 bg-white border border-purple-200 rounded-xl text-sm outline-none" placeholder="Balance">
+                                <button onclick="addReseller()" id="btn-add-reseller" class="w-full sm:w-auto shrink-0 px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold shadow-xs transition">Add</button>
                             </div>
                             <div id="reseller-list" class="space-y-2.5"></div>
                         </div>
 
                         <!-- Reseller Pricing Plans -->
-                        <div class="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+                        <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
                             <h4 class="text-sm font-bold text-purple-700 flex items-center gap-2">
                                 <span class="p-2 bg-purple-50 text-purple-600 rounded-lg"><i data-lucide="tag" class="w-4 h-4"></i></span>
                                 Reseller Wholesale Plans
                             </h4>
-                            <div class="flex gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
-                                <input type="number" id="rplan-days" class="w-1/4 p-2.5 bg-white border border-slate-200 rounded-xl text-sm text-center outline-none" placeholder="Days">
-                                <input type="text" id="rplan-gb" class="w-1/4 p-2.5 bg-white border border-slate-200 rounded-xl text-sm text-center outline-none" placeholder="GB">
-                                <input type="number" id="rplan-price" class="flex-1 p-2.5 bg-white border border-slate-200 rounded-xl text-sm text-center outline-none" placeholder="Price (Ks)">
-                                <button onclick="addResellerPlan()" class="bg-purple-600 hover:bg-purple-700 text-white px-4 py-2.5 rounded-xl text-sm font-bold transition">Add</button>
+                            <div class="grid grid-cols-2 sm:flex gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                                <input type="number" id="rplan-days" class="w-full sm:w-24 p-2.5 bg-white border border-slate-200 rounded-xl text-sm text-center outline-none" placeholder="Days">
+                                <input type="text" id="rplan-gb" class="w-full sm:w-24 p-2.5 bg-white border border-slate-200 rounded-xl text-sm text-center outline-none" placeholder="GB">
+                                <input type="number" id="rplan-price" class="w-full sm:flex-1 min-w-0 p-2.5 bg-white border border-slate-200 rounded-xl text-sm text-center outline-none" placeholder="Price (Ks)">
+                                <button onclick="addResellerPlan()" class="w-full sm:w-auto shrink-0 bg-purple-600 hover:bg-purple-700 text-white px-5 py-2.5 rounded-xl text-xs font-bold transition">Add</button>
                             </div>
                             <div id="rplan-list" class="space-y-2.5"></div>
                         </div>
@@ -396,38 +402,38 @@ cat << 'EOF' > /var/www/html/index.html
                 <div id="view-plans" class="view-section hidden space-y-6">
                     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
                         <!-- Customer Plans -->
-                        <div class="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+                        <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
                             <h4 class="text-sm font-bold text-blue-600 flex items-center gap-2">
                                 <span class="p-2 bg-blue-50 text-blue-600 rounded-lg"><i data-lucide="package" class="w-4 h-4"></i></span>
                                 Customer VPN Plans
                             </h4>
-                            <div class="flex gap-2 bg-blue-50/40 p-3 rounded-xl border border-blue-100">
-                                <input type="number" id="plan-days" class="w-1/4 p-2.5 bg-white border border-blue-200 rounded-xl text-sm text-center outline-none" placeholder="Days">
-                                <input type="text" id="plan-gb" class="w-1/4 p-2.5 bg-white border border-blue-200 rounded-xl text-sm text-center outline-none" placeholder="GB">
-                                <input type="number" id="plan-price" class="flex-1 p-2.5 bg-white border border-blue-200 rounded-xl text-sm text-center outline-none" placeholder="Price (Ks)">
-                                <button onclick="addPlan()" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-sm font-bold transition">Add</button>
+                            <div class="grid grid-cols-2 sm:flex gap-2 bg-blue-50/40 p-3 rounded-xl border border-blue-100">
+                                <input type="number" id="plan-days" class="w-full sm:w-24 p-2.5 bg-white border border-blue-200 rounded-xl text-sm text-center outline-none" placeholder="Days">
+                                <input type="text" id="plan-gb" class="w-full sm:w-24 p-2.5 bg-white border border-blue-200 rounded-xl text-sm text-center outline-none" placeholder="GB">
+                                <input type="number" id="plan-price" class="w-full sm:flex-1 min-w-0 p-2.5 bg-white border border-blue-200 rounded-xl text-sm text-center outline-none" placeholder="Price (Ks)">
+                                <button onclick="addPlan()" class="w-full sm:w-auto shrink-0 bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl text-xs font-bold transition">Add</button>
                             </div>
                             <div id="plan-list" class="space-y-2.5"></div>
                         </div>
 
                         <!-- Payment Methods & Free Trial -->
                         <div class="space-y-6">
-                            <div class="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+                            <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
                                 <h4 class="text-sm font-bold text-emerald-600 flex items-center gap-2">
                                     <span class="p-2 bg-emerald-50 text-emerald-600 rounded-lg"><i data-lucide="credit-card" class="w-4 h-4"></i></span>
                                     Payment Wallets
                                 </h4>
-                                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-emerald-50/40 p-3 rounded-xl border border-emerald-100">
-                                    <input type="text" id="pay-name" class="p-2.5 bg-white border border-emerald-200 rounded-xl text-sm outline-none" placeholder="Wallet (e.g. KPay)">
-                                    <input type="text" id="pay-num" class="p-2.5 bg-white border border-emerald-200 rounded-xl text-sm outline-none" placeholder="Account Number">
-                                    <input type="text" id="pay-owner" class="p-2.5 bg-white border border-emerald-200 rounded-xl text-sm outline-none" placeholder="Account Name">
-                                    <button onclick="addPayment()" class="sm:col-span-3 bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-sm font-bold transition">Add Payment Method</button>
+                                <div class="flex flex-col sm:flex-row gap-2 bg-emerald-50/40 p-3 rounded-xl border border-emerald-100">
+                                    <input type="text" id="pay-name" class="flex-1 min-w-0 p-2.5 bg-white border border-emerald-200 rounded-xl text-sm outline-none" placeholder="Wallet (KPay)">
+                                    <input type="text" id="pay-num" class="flex-1 min-w-0 p-2.5 bg-white border border-emerald-200 rounded-xl text-sm outline-none" placeholder="Number">
+                                    <input type="text" id="pay-owner" class="flex-1 min-w-0 p-2.5 bg-white border border-emerald-200 rounded-xl text-sm outline-none" placeholder="Owner">
+                                    <button onclick="addPayment()" class="w-full sm:w-auto shrink-0 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition">Add</button>
                                 </div>
                                 <div id="payment-list" class="space-y-2.5"></div>
                             </div>
 
                             <!-- Free Trial Box -->
-                            <div class="bg-white p-6 rounded-2xl border border-indigo-200/80 shadow-xs space-y-4">
+                            <div class="bg-white p-5 sm:p-6 rounded-2xl border border-indigo-200/80 shadow-xs space-y-4">
                                 <div class="flex items-center justify-between">
                                     <div class="flex items-center gap-3">
                                         <span class="p-2.5 bg-indigo-50 text-indigo-600 rounded-xl"><i data-lucide="gift" class="w-5 h-5"></i></span>
@@ -531,6 +537,7 @@ cat << 'EOF' > /var/www/html/index.html
         let payments = [], plans = [], resellerPlans = [], resellers = [], domainMap = [];
         let botToken = '', currentPort = 80;
         let editingResellerIndex = -1;
+        let editingServerIndex = -1;
 
         const pageMeta = {
             dashboard: { title: 'Dashboard & Keys', subtitle: 'Monitor active keys, traffic usage, and node status', isSettings: false },
@@ -573,17 +580,14 @@ cat << 'EOF' > /var/www/html/index.html
         }
 
         function navigate(viewId) {
-            // Update active nav item
             document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
             const activeNav = document.getElementById('nav-' + viewId);
             if(activeNav) activeNav.classList.add('active');
 
-            // Switch visible section
             document.querySelectorAll('.view-section').forEach(el => el.classList.add('hidden'));
             const targetView = document.getElementById('view-' + viewId);
             if(targetView) targetView.classList.remove('hidden');
 
-            // Update header title & action buttons
             const meta = pageMeta[viewId] || pageMeta.dashboard;
             document.getElementById('page-title').textContent = meta.title;
             document.getElementById('page-subtitle').textContent = meta.subtitle;
@@ -959,9 +963,81 @@ cat << 'EOF' > /var/www/html/index.html
         function removePlan(index) { plans.splice(index, 1); renderPlans(); }
         function renderPlans() { const list = document.getElementById('plan-list'); list.innerHTML = ''; if(plans.length === 0) list.innerHTML = '<div class="text-center text-slate-400 text-xs py-3">No plans added.</div>'; plans.forEach((p, idx) => { const item = document.createElement('div'); item.className = 'flex justify-between items-center bg-slate-50 p-3 rounded-xl border border-slate-200/70'; item.innerHTML = `<div class="flex items-center space-x-3 w-full"><div class="bg-blue-100 text-blue-600 p-2 rounded-xl shrink-0"><i data-lucide="zap" class="w-4 h-4"></i></div><div class="flex justify-between w-full pr-4 text-sm"><span class="font-bold text-slate-800">${p.days} Days</span><span class="font-semibold text-slate-600">${p.gb}</span><span class="font-bold text-emerald-600">${p.price} Ks</span></div></div><button onclick="removePlan(${idx})" class="p-1.5 text-slate-400 hover:text-red-500 shrink-0"><i data-lucide="trash-2" class="w-4 h-4"></i></button>`; list.appendChild(item); }); lucide.createIcons(); }
 
-        function addServer() { const name = document.getElementById('new-server-name').value.trim(); const url = document.getElementById('new-server-url').value.trim(); if(!url) return showToast("Missing", "API URL is required", "warn"); serverList.push({ name: name || "Server", url: url }); renderServerList(); updateFilterOptions(); document.getElementById('new-server-name').value = ''; document.getElementById('new-server-url').value = ''; }
-        function removeServer(index) { serverList.splice(index, 1); renderServerList(); updateFilterOptions(); }
-        function renderServerList() { const list = document.getElementById('server-list-container'); list.innerHTML = ''; if(serverList.length === 0) list.innerHTML = '<div class="text-center text-slate-400 text-xs py-3">No servers configured.</div>'; serverList.forEach((s, idx) => { const item = document.createElement('div'); item.className = 'flex justify-between items-center bg-slate-50 p-3 rounded-xl border border-slate-200/70 text-sm'; item.innerHTML = `<div class="flex items-center gap-2.5 overflow-hidden"><span class="bg-indigo-100 text-indigo-700 px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap">${s.name || "Server"}</span><span class="font-mono text-slate-500 text-xs truncate" title="${s.url}">${s.url}</span></div><button onclick="removeServer(${idx})" class="p-1.5 text-slate-400 hover:text-red-500 ml-2 shrink-0"><i data-lucide="trash-2" class="w-4 h-4"></i></button>`; list.appendChild(item); }); lucide.createIcons(); }
+        // *** SERVER LIST (ADD / CLICK TO EDIT / COPY) ***
+        function addServer() {
+            const name = document.getElementById('new-server-name').value.trim();
+            const url = document.getElementById('new-server-url').value.trim();
+            if(!url) return showToast("Missing", "API URL is required", "warn");
+            
+            if (editingServerIndex > -1) {
+                serverList[editingServerIndex] = { name: name || "Server", url: url };
+                editingServerIndex = -1;
+                document.getElementById('btn-add-server').innerText = "Add Server";
+                document.getElementById('btn-cancel-server').classList.add('hidden');
+                showToast("Updated", "Server updated (Click Save & Sync)");
+            } else {
+                serverList.push({ name: name || "Server", url: url });
+                showToast("Added", "Server added (Click Save & Sync)");
+            }
+            renderServerList();
+            updateFilterOptions();
+            document.getElementById('new-server-name').value = '';
+            document.getElementById('new-server-url').value = '';
+        }
+
+        function editServer(index) {
+            const s = serverList[index];
+            document.getElementById('new-server-name').value = s.name || '';
+            document.getElementById('new-server-url').value = s.url || '';
+            editingServerIndex = index;
+            document.getElementById('btn-add-server').innerText = "Update Server";
+            document.getElementById('btn-cancel-server').classList.remove('hidden');
+            document.getElementById('new-server-url').focus();
+            renderServerList();
+        }
+
+        function cancelEditServer() {
+            editingServerIndex = -1;
+            document.getElementById('new-server-name').value = '';
+            document.getElementById('new-server-url').value = '';
+            document.getElementById('btn-add-server').innerText = "Add Server";
+            document.getElementById('btn-cancel-server').classList.add('hidden');
+            renderServerList();
+        }
+
+        function removeServer(index) {
+            serverList.splice(index, 1);
+            if (editingServerIndex === index) cancelEditServer();
+            else if (editingServerIndex > index) editingServerIndex--;
+            renderServerList();
+            updateFilterOptions();
+        }
+
+        function renderServerList() {
+            const list = document.getElementById('server-list-container');
+            list.innerHTML = '';
+            if(serverList.length === 0) {
+                list.innerHTML = '<div class="text-center text-slate-400 text-xs py-3">No servers configured.</div>';
+                return;
+            }
+            serverList.forEach((s, idx) => {
+                const isEditing = (idx === editingServerIndex);
+                const item = document.createElement('div');
+                item.className = `flex justify-between items-center p-3 rounded-xl border text-sm transition ${isEditing ? 'bg-indigo-50/70 border-indigo-400 ring-1 ring-indigo-400' : 'bg-slate-50 border-slate-200/70 hover:border-indigo-300'}`;
+                item.innerHTML = `
+                    <div onclick="editServer(${idx})" class="flex items-center gap-2.5 overflow-hidden flex-1 cursor-pointer group" title="Click to edit server">
+                        <span class="bg-indigo-100 text-indigo-700 px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap group-hover:bg-indigo-600 group-hover:text-white transition">${s.name || "Server"}</span>
+                        <span class="font-mono text-slate-600 group-hover:text-indigo-600 underline decoration-slate-300 group-hover:decoration-indigo-400 underline-offset-2 text-xs truncate">${s.url}</span>
+                    </div>
+                    <div class="flex items-center gap-1 ml-2 shrink-0">
+                        <button onclick="copyKey('${s.url.replace(/'/g, "\\'")}')" class="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition" title="Copy API URL"><i data-lucide="copy" class="w-4 h-4"></i></button>
+                        <button onclick="editServer(${idx})" class="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition" title="Edit Server"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                        <button onclick="removeServer(${idx})" class="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition" title="Delete Server"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                    </div>`;
+                list.appendChild(item);
+            });
+            lucide.createIcons();
+        }
 
         function addDomainMap() { const ip = document.getElementById('map-ip').value.trim(); const domain = document.getElementById('map-domain').value.trim(); if(!ip || !domain) return showToast("Missing", "IP and Domain required", "warn"); domainMap.push({ ip, domain }); renderDomainMap(); document.getElementById('map-ip').value = ''; document.getElementById('map-domain').value = ''; }
         function removeDomainMap(index) { domainMap.splice(index, 1); renderDomainMap(); }
@@ -971,9 +1047,9 @@ cat << 'EOF' > /var/www/html/index.html
         function removeResellerPlan(index) { resellerPlans.splice(index, 1); renderResellerPlans(); }
         function renderResellerPlans() { const list = document.getElementById('rplan-list'); list.innerHTML = ''; if(resellerPlans.length === 0) list.innerHTML = '<div class="text-center text-slate-400 text-xs py-3">No reseller plans added.</div>'; resellerPlans.forEach((p, idx) => { const item = document.createElement('div'); item.className = 'flex justify-between items-center bg-purple-50/50 p-3 rounded-xl border border-purple-100'; item.innerHTML = `<div class="flex items-center space-x-3 w-full"><div class="bg-purple-100 text-purple-600 p-2 rounded-xl shrink-0"><i data-lucide="tag" class="w-4 h-4"></i></div><div class="flex justify-between w-full pr-4 text-sm"><span class="font-bold text-slate-800">${p.days} Days</span><span class="font-semibold text-slate-600">${p.gb}</span><span class="font-bold text-purple-600">${p.price} Ks</span></div></div><button onclick="removeResellerPlan(${idx})" class="p-1.5 text-slate-400 hover:text-red-500 shrink-0"><i data-lucide="trash-2" class="w-4 h-4"></i></button>`; list.appendChild(item); }); lucide.createIcons(); }
 
-        function addReseller() { const u = document.getElementById('resell-user').value.trim(); const p = document.getElementById('resell-pass').value.trim(); const b = document.getElementById('resell-bal').value.trim(); if(!u || !p || !b) return showToast("Missing", "All fields required", "warn"); if (editingResellerIndex > -1) { resellers[editingResellerIndex] = { username: u, password: p, balance: parseInt(b) }; editingResellerIndex = -1; document.getElementById('btn-add-reseller').innerText = "Add Reseller"; showToast("Updated", "Reseller updated"); } else { resellers.push({ username: u, password: p, balance: parseInt(b) }); showToast("Added", "Reseller added"); } renderResellers(); document.getElementById('resell-user').value = ''; document.getElementById('resell-pass').value = ''; document.getElementById('resell-bal').value = ''; }
-        function editReseller(index) { const r = resellers[index]; document.getElementById('resell-user').value = r.username; document.getElementById('resell-pass').value = r.password; document.getElementById('resell-bal').value = r.balance; editingResellerIndex = index; document.getElementById('btn-add-reseller').innerText = "Update Reseller"; }
-        function removeReseller(index) { if(!confirm("Delete this reseller?")) return; resellers.splice(index, 1); renderResellers(); if(index === editingResellerIndex) { editingResellerIndex = -1; document.getElementById('btn-add-reseller').innerText = "Add Reseller"; document.getElementById('resell-user').value = ''; document.getElementById('resell-pass').value = ''; document.getElementById('resell-bal').value = ''; } }
+        function addReseller() { const u = document.getElementById('resell-user').value.trim(); const p = document.getElementById('resell-pass').value.trim(); const b = document.getElementById('resell-bal').value.trim(); if(!u || !p || !b) return showToast("Missing", "All fields required", "warn"); if (editingResellerIndex > -1) { resellers[editingResellerIndex] = { username: u, password: p, balance: parseInt(b) }; editingResellerIndex = -1; document.getElementById('btn-add-reseller').innerText = "Add"; showToast("Updated", "Reseller updated"); } else { resellers.push({ username: u, password: p, balance: parseInt(b) }); showToast("Added", "Reseller added"); } renderResellers(); document.getElementById('resell-user').value = ''; document.getElementById('resell-pass').value = ''; document.getElementById('resell-bal').value = ''; }
+        function editReseller(index) { const r = resellers[index]; document.getElementById('resell-user').value = r.username; document.getElementById('resell-pass').value = r.password; document.getElementById('resell-bal').value = r.balance; editingResellerIndex = index; document.getElementById('btn-add-reseller').innerText = "Update"; }
+        function removeReseller(index) { if(!confirm("Delete this reseller?")) return; resellers.splice(index, 1); renderResellers(); if(index === editingResellerIndex) { editingResellerIndex = -1; document.getElementById('btn-add-reseller').innerText = "Add"; document.getElementById('resell-user').value = ''; document.getElementById('resell-pass').value = ''; document.getElementById('resell-bal').value = ''; } }
         function renderResellers() { const list = document.getElementById('reseller-list'); list.innerHTML = ''; if(resellers.length === 0) list.innerHTML = '<div class="text-center text-slate-400 text-xs py-3">No resellers added.</div>'; resellers.forEach((r, idx) => { const item = document.createElement('div'); item.className = 'flex justify-between items-center bg-slate-50 p-3 rounded-xl border border-slate-200/70'; item.innerHTML = `<div class="flex items-center space-x-3"><div class="bg-purple-100 text-purple-600 p-2 rounded-xl"><i data-lucide="user-check" class="w-4 h-4"></i></div><div><p class="text-sm font-bold text-slate-800">${r.username}</p><p class="text-xs text-slate-500 font-mono">Pass: ${r.password} | Bal: <span class="text-emerald-600 font-bold">${r.balance} Ks</span></p></div></div><div class="flex space-x-1"><button onclick="editReseller(${idx})" class="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition"><i data-lucide="pencil" class="w-4 h-4"></i></button><button onclick="removeReseller(${idx})" class="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition"><i data-lucide="trash-2" class="w-4 h-4"></i></button></div>`; list.appendChild(item); }); lucide.createIcons(); }
 
         function copyPaymentInfo() {
@@ -1191,5 +1267,5 @@ EOF
 echo -e "${YELLOW}Restarting Nginx...${NC}"
 systemctl restart nginx
 
-echo -e "${GREEN}Frontend Update Complete (Modern UI + Menu Drawer)!${NC}"
+echo -e "${GREEN}Frontend Update Complete (UI Fixed + Click-to-Edit Servers)!${NC}"
 echo -e "Panel URL: http://$(curl -s ifconfig.me)"
