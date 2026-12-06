@@ -5,14 +5,13 @@ YELLOW='\033[1;33m'
 RED='\033[0;31m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Frontend Update (First-API Lock + Cross-Browser Login) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Web Panel Installer (Outline + Hiddify Dual Copy) ===${NC}"
 
 if [ "$EUID" -ne 0 ]; then
   echo -e "${RED}Please run as root${NC}"
   exit 1
 fi
 
-echo -e "${YELLOW}Updating /var/www/html/index.html...${NC}"
 mkdir -p /var/www/html
 rm -rf /var/www/html/index.html
 
@@ -96,7 +95,7 @@ cat << 'EOF' > /var/www/html/index.html
                 </button>
             </form>
 
-            <!-- STEP 3: STANDARD USERNAME & PASSWORD LOGIN (ALL BROWSERS) -->
+            <!-- STEP 3: STANDARD USERNAME & PASSWORD LOGIN -->
             <form id="form-user-login" onsubmit="loginWithCredentials(event)" class="hidden space-y-4">
                 <div>
                     <label class="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Username</label>
@@ -259,7 +258,7 @@ cat << 'EOF' > /var/www/html/index.html
                             </div>
                             <div class="mt-6">
                                 <h4 class="text-lg font-bold">Create VPN Key</h4>
-                                <p class="text-xs text-slate-300 mt-1">Generate new Outline access key with custom GB & expiry</p>
+                                <p class="text-xs text-slate-300 mt-1">Generate Outline & Hiddify keys with custom GB & expiry</p>
                             </div>
                         </div>
                     </div>
@@ -340,8 +339,26 @@ cat << 'EOF' > /var/www/html/index.html
                             </div>
                         </div>
 
-                        <!-- Domain Mappings & Port -->
+                        <!-- Hiddify Subscription Settings, Domain Mappings & Port -->
                         <div class="space-y-6">
+                            <div class="bg-white p-5 sm:p-6 rounded-2xl border border-purple-200/80 shadow-xs space-y-4">
+                                <h4 class="text-sm font-bold text-purple-900 flex items-center gap-2">
+                                    <span class="p-2 bg-purple-50 text-purple-600 rounded-lg"><i data-lucide="smartphone" class="w-4 h-4"></i></span>
+                                    Hiddify Subscription Display Settings
+                                </h4>
+                                <p class="text-xs text-slate-500">Hiddify App တွင် Data နှင့် ကျန်ရက်ပြသည့်အခါ အပေါ်ဆုံး၌ ပေါ်စေလိုသည့် ဆိုင်နာမည်နှင့် Link Domain ကို သတ်မှတ်ပါ။</p>
+                                <div class="space-y-3">
+                                    <div>
+                                        <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Hiddify Profile Title (ဆိုင်နာမည်)</label>
+                                        <input type="text" id="conf-shop-title" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:bg-white focus:ring-2 focus:ring-purple-500" placeholder="UK OUTLINE VPN">
+                                    </div>
+                                    <div>
+                                        <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Subscription Host / Domain (Optional)</label>
+                                        <input type="text" id="conf-sub-domain" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono outline-none focus:bg-white focus:ring-2 focus:ring-purple-500" placeholder="အလွတ်ထားပါက VPS IP ကို အလိုအလျောက်သုံးမည်">
+                                    </div>
+                                </div>
+                            </div>
+
                             <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
                                 <h4 class="text-sm font-bold text-slate-900 flex items-center gap-2">
                                     <span class="p-2 bg-emerald-50 text-emerald-600 rounded-lg"><i data-lucide="globe" class="w-4 h-4"></i></span>
@@ -593,7 +610,7 @@ cat << 'EOF' > /var/www/html/index.html
 
         const pageMeta = {
             dashboard: { title: 'Dashboard & Keys', subtitle: 'Monitor active keys, traffic usage, and node status', isSettings: false },
-            server:    { title: 'Servers & Security', subtitle: 'Manage Outline API endpoints, panel login credentials, and domains', isSettings: true },
+            server:    { title: 'Servers & Security', subtitle: 'Manage Outline API endpoints, Hiddify profile settings, and domains', isSettings: true },
             bot:       { title: 'Telegram Bot Config', subtitle: 'Configure bot token, admin IDs, welcome messages, and menu buttons', isSettings: true },
             reseller:  { title: 'Reseller Management', subtitle: 'Manage reseller accounts, wallet balances, and wholesale plans', isSettings: true },
             plans:     { title: 'Shop, Plans & Payments', subtitle: 'Set customer VPN packages, payment wallets, and free trial rules', isSettings: true }
@@ -612,15 +629,12 @@ cat << 'EOF' > /var/www/html/index.html
             return await res.json();
         }
 
-        // *** CHECK AUTH STATUS ON PAGE LOAD ***
         document.addEventListener('DOMContentLoaded', async () => {
             lucide.createIcons();
             try {
                 const res = await fetch(`${nodeApi}/auth-status`);
                 const status = await res.json();
-
                 if (status.hasAccount) {
-                    // Account exists on VPS -> Check sessionStorage for current tab/browser login
                     if (sessionStorage.getItem('panel_logged_in') === 'true') {
                         showMainApp();
                         fetchServerConfig().then(() => { startAutoRefresh(); });
@@ -628,7 +642,6 @@ cat << 'EOF' > /var/www/html/index.html
                         showAuthForm('form-user-login', 'Sign in with your Admin Username & Password');
                     }
                 } else {
-                    // No account yet -> Require First-time API URL verification
                     showAuthForm('form-api-verify', 'Enter your Outline API URL to initialize panel');
                 }
             } catch (e) {
@@ -645,37 +658,27 @@ cat << 'EOF' > /var/www/html/index.html
             lucide.createIcons();
         }
 
-        // STEP 1: Verify First-Time API Key
         async function verifyInitialApi(e) {
             e.preventDefault();
             const apiUrl = document.getElementById('login-api-url').value.trim();
             const btn = document.getElementById('btn-verify-api');
-            btn.disabled = true;
-            btn.innerHTML = '<span>Verifying...</span>';
+            btn.disabled = true; btn.innerHTML = '<span>Verifying...</span>';
             try {
                 const res = await fetch(`${nodeApi}/verify-initial-api`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ apiUrl })
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ apiUrl })
                 });
                 const data = await res.json();
                 if (!res.ok) throw new Error(data.error || 'Verification failed');
-
-                if (data.hasAccount) {
-                    showAuthForm('form-user-login', 'Sign in with your Admin Username & Password');
-                } else {
-                    showAuthForm('form-setup-account', 'Create your Admin Username & Password');
-                }
+                if (data.hasAccount) showAuthForm('form-user-login', 'Sign in with your Admin Username & Password');
+                else showAuthForm('form-setup-account', 'Create your Admin Username & Password');
             } catch (err) {
                 showToast("Access Denied", err.message, "error");
             } finally {
-                btn.disabled = false;
-                btn.innerHTML = '<span>Verify API Key</span><i data-lucide="arrow-right" class="w-4 h-4"></i>';
+                btn.disabled = false; btn.innerHTML = '<span>Verify API Key</span><i data-lucide="arrow-right" class="w-4 h-4"></i>';
                 lucide.createIcons();
             }
         }
 
-        // STEP 2: Setup New Admin Username & Password
         async function setupAdminAccount(e) {
             e.preventDefault();
             const username = document.getElementById('setup-username').value.trim();
@@ -684,41 +687,32 @@ cat << 'EOF' > /var/www/html/index.html
             btn.disabled = true;
             try {
                 const res = await fetch(`${nodeApi}/setup-credentials`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ username, password })
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password })
                 });
                 const data = await res.json();
                 if (!res.ok) throw new Error(data.error || 'Setup failed');
-
                 sessionStorage.setItem('panel_logged_in', 'true');
                 showMainApp();
                 await fetchServerConfig();
                 startAutoRefresh();
                 showToast("Welcome", "Admin account created & saved on VPS!");
             } catch (err) {
-                showToast("Error", err.message, "error");
-                btn.disabled = false;
+                showToast("Error", err.message, "error"); btn.disabled = false;
             }
         }
 
-        // STEP 3: Login with Username & Password (Works across ALL browsers)
         async function loginWithCredentials(e) {
             e.preventDefault();
             const username = document.getElementById('login-username').value.trim();
             const password = document.getElementById('login-password').value.trim();
             const btn = document.getElementById('btn-user-login');
-            btn.disabled = true;
-            btn.innerHTML = '<span>Logging in...</span>';
+            btn.disabled = true; btn.innerHTML = '<span>Logging in...</span>';
             try {
                 const res = await fetch(`${nodeApi}/panel-login`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ username, password })
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password })
                 });
                 const data = await res.json();
                 if (!res.ok) throw new Error(data.error || 'Login failed');
-
                 sessionStorage.setItem('panel_logged_in', 'true');
                 showMainApp();
                 await fetchServerConfig();
@@ -726,35 +720,25 @@ cat << 'EOF' > /var/www/html/index.html
             } catch (err) {
                 showToast("Login Failed", err.message, "error");
             } finally {
-                btn.disabled = false;
-                btn.innerHTML = '<span>Login Panel</span><i data-lucide="log-in" class="w-4 h-4"></i>';
+                btn.disabled = false; btn.innerHTML = '<span>Login Panel</span><i data-lucide="log-in" class="w-4 h-4"></i>';
                 lucide.createIcons();
             }
         }
 
-        // CHANGE USERNAME & PASSWORD IN SETTINGS
         async function updatePanelCredentials() {
             const currentPassword = document.getElementById('sec-curr-pass').value.trim();
             const newUsername = document.getElementById('sec-new-user').value.trim();
             const newPassword = document.getElementById('sec-new-pass').value.trim();
-
-            if (!currentPassword || !newUsername || !newPassword) {
-                return showToast("Missing Info", "အကွက်အားလုံး ပြည့်စုံအောင် ဖြည့်ပါ", "warn");
-            }
+            if (!currentPassword || !newUsername || !newPassword) return showToast("Missing Info", "အကွက်အားလုံး ပြည့်စုံအောင် ဖြည့်ပါ", "warn");
 
             const btn = document.getElementById('btn-change-creds');
-            btn.disabled = true;
-            btn.textContent = "Updating...";
-
+            btn.disabled = true; btn.textContent = "Updating...";
             try {
                 const res = await fetch(`${nodeApi}/change-credentials`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ currentPassword, newUsername, newPassword })
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ currentPassword, newUsername, newPassword })
                 });
                 const data = await res.json();
                 if (!res.ok) throw new Error(data.error || "Update failed");
-
                 document.getElementById('sec-curr-pass').value = '';
                 document.getElementById('sec-new-user').value = '';
                 document.getElementById('sec-new-pass').value = '';
@@ -762,8 +746,7 @@ cat << 'EOF' > /var/www/html/index.html
             } catch (err) {
                 showToast("Error", err.message, "error");
             } finally {
-                btn.disabled = false;
-                btn.textContent = "Update Login Username & Password";
+                btn.disabled = false; btn.textContent = "Update Login Username & Password";
             }
         }
 
@@ -779,15 +762,11 @@ cat << 'EOF' > /var/www/html/index.html
             location.reload();
         }
 
-        // *** DRAWER & NAVIGATION ***
         function openDrawer() {
             const drawer = document.getElementById('menu-drawer');
             const backdrop = document.getElementById('drawer-backdrop');
             backdrop.classList.remove('hidden');
-            setTimeout(() => {
-                backdrop.classList.remove('opacity-0');
-                drawer.classList.remove('-translate-x-full');
-            }, 10);
+            setTimeout(() => { backdrop.classList.remove('opacity-0'); drawer.classList.remove('-translate-x-full'); }, 10);
         }
 
         function closeDrawer() {
@@ -818,7 +797,6 @@ cat << 'EOF' > /var/www/html/index.html
                 document.getElementById('header-create-btn').classList.remove('hidden');
                 document.getElementById('header-save-btn').classList.add('hidden');
             }
-
             closeDrawer();
             lucide.createIcons();
         }
@@ -857,21 +835,20 @@ cat << 'EOF' > /var/www/html/index.html
             return (bytes / Math.pow(1024, i)).toFixed(2) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i];
         }
 
-        // *** FETCH DATA ***
         async function fetchServerConfig() {
             try {
                 const res = await fetch(`${nodeApi}/config`);
                 if(!res.ok) throw new Error("Failed");
                 const config = await res.json();
                 
-                if (config.panel_user) {
-                    document.getElementById('sec-new-user').value = config.panel_user;
-                }
+                if (config.panel_user) document.getElementById('sec-new-user').value = config.panel_user;
+                document.getElementById('conf-shop-title').value = config.shop_title || 'UK OUTLINE VPN';
+                document.getElementById('conf-sub-domain').value = config.sub_domain || '';
 
                 try {
                     const offRes = await fetch(`${nodeApi}/offsets`);
                     globalOffsets = await offRes.json();
-                } catch(e) { console.warn("Offsets sync fail"); }
+                } catch(e) {}
 
                 let rawUrls = config.api_urls || [];
                 serverList = [];
@@ -928,8 +905,7 @@ cat << 'EOF' > /var/www/html/index.html
             select.innerHTML = '<option value="all">All Servers</option>';
             serverList.forEach(s => {
                 const opt = document.createElement('option');
-                opt.value = s.url;
-                opt.text = s.name || "Server";
+                opt.value = s.url; opt.text = s.name || "Server";
                 select.appendChild(opt);
             });
             if ([...select.options].some(o => o.value === currentVal)) select.value = currentVal;
@@ -941,13 +917,10 @@ cat << 'EOF' > /var/www/html/index.html
             let filteredKeys = globalAllKeys;
             let totalBytes = 0;
 
-            if (filterVal !== 'all') {
-                filteredKeys = filteredKeys.filter(k => k._serverUrl === filterVal);
-            }
+            if (filterVal !== 'all') filteredKeys = filteredKeys.filter(k => k._serverUrl === filterVal);
             if (searchVal) {
                 filteredKeys = filteredKeys.filter(k => 
-                    (k.name || '').toLowerCase().includes(searchVal) || 
-                    String(k.id).includes(searchVal)
+                    (k.name || '').toLowerCase().includes(searchVal) || String(k.id).includes(searchVal)
                 );
             }
 
@@ -994,9 +967,7 @@ cat << 'EOF' > /var/www/html/index.html
                     const srvName = res.name || "Server " + (idx+1);
                     if(res.online) {
                         const mappedKeys = (res.keys || []).map(k => ({
-                            ...k,
-                            _serverUrl: res.url,
-                            _serverName: srvName
+                            ...k, _serverUrl: res.url, _serverName: srvName, _srvIndex: res.index
                         }));
                         allKeys = allKeys.concat(mappedKeys);
                         Object.entries(res.metrics || {}).forEach(([k, v]) => { 
@@ -1018,11 +989,8 @@ cat << 'EOF' > /var/www/html/index.html
                 
                 globalAllKeys = allKeys; 
                 applyFilter();
-            } catch(e) {
-                console.error("Sync error:", e);
-            } finally {
-                if(manual && syncIcon) setTimeout(() => syncIcon.classList.remove('animate-spin'), 400);
-            }
+            } catch(e) { console.error("Sync error:", e); }
+            finally { if(manual && syncIcon) setTimeout(() => syncIcon.classList.remove('animate-spin'), 400); }
         }
 
         async function renderDashboard(keys, usageMap) {
@@ -1064,9 +1032,7 @@ cat << 'EOF' > /var/www/html/index.html
                 
                 let statusBadge, cardClass, progressBarColor, percentage = 0, switchState = true;
                 if (isBlocked) {
-                    switchState = false;
-                    percentage = 100;
-                    progressBarColor = 'bg-slate-300';
+                    switchState = false; percentage = 100; progressBarColor = 'bg-slate-300';
                     cardClass = 'border-slate-200/80 bg-slate-50/80 opacity-85';
                     statusBadge = isExpired
                         ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-700">Expired</span>`
@@ -1082,6 +1048,7 @@ cat << 'EOF' > /var/www/html/index.html
 
                 let finalAccessUrl = formatAccessUrl(key.accessUrl); 
                 if(cleanDisplayName) finalAccessUrl = `${finalAccessUrl.split('#')[0]}#${encodeURIComponent(cleanDisplayName)}`;
+                const hiddifySubUrl = key._subUrl || `${window.location.origin}/sub/${key._srvIndex || 0}/${key.id}`;
                 const limitText = displayLimit > 0 ? formatBytes(displayLimit) : 'Unlimited';
                 const serverUrlEnc = encodeURIComponent(serverUrl);
 
@@ -1117,14 +1084,19 @@ cat << 'EOF' > /var/www/html/index.html
                         </div>
                     </div>
 
-                    <div class="flex justify-between items-center pt-3.5 border-t border-slate-100">
-                        <div class="flex space-x-1">
+                    <div class="flex justify-between items-center pt-3.5 border-t border-slate-100 gap-2">
+                        <div class="flex space-x-1 shrink-0">
                             <button onclick="editKey('${key.id}', '${rawNameForEdit.replace(/'/g, "\\'")}', '${expireDate || ''}', ${displayLimit}, '${serverUrlEnc}')" class="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl transition" title="Edit / Top-up"><i data-lucide="sliders-horizontal" class="w-4 h-4"></i></button>
                             <button onclick="deleteKey('${key.id}', '${serverUrlEnc}')" class="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition" title="Delete Key"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
                         </div>
-                        <button onclick="copyKey('${finalAccessUrl}')" class="flex items-center px-3.5 py-2 bg-slate-900 hover:bg-indigo-600 text-white rounded-xl text-xs font-bold transition shadow-xs">
-                            <i data-lucide="copy" class="w-3.5 h-3.5 mr-1.5"></i> Copy Key
-                        </button>
+                        <div class="flex items-center gap-1.5">
+                            <button onclick="copyKey('${finalAccessUrl}', 'Outline Key Copied')" class="flex items-center px-2.5 py-2 bg-slate-900 hover:bg-indigo-600 text-white rounded-xl text-[11px] font-bold transition shadow-xs" title="Copy Outline ss:// Key">
+                                <i data-lucide="copy" class="w-3 h-3 mr-1"></i> Outline
+                            </button>
+                            <button onclick="copyKey('${hiddifySubUrl}', 'Hiddify Link Copied')" class="flex items-center px-2.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-[11px] font-bold transition shadow-xs" title="Copy Hiddify Subscription Link">
+                                <i data-lucide="smartphone" class="w-3 h-3 mr-1"></i> Hiddify
+                            </button>
+                        </div>
                     </div>`;
                 list.appendChild(card);
             }
@@ -1134,11 +1106,8 @@ cat << 'EOF' > /var/www/html/index.html
         async function toggleKey(id, isBlocked, serverUrlEnc) {
             const url = decodeURIComponent(serverUrlEnc);
             try {
-                if(isBlocked) {
-                    await callOutlineProxy(url, `/access-keys/${id}/data-limit`, 'DELETE');
-                } else {
-                    await callOutlineProxy(url, `/access-keys/${id}/data-limit`, 'PUT', { limit: { bytes: 1 } });
-                }
+                if(isBlocked) await callOutlineProxy(url, `/access-keys/${id}/data-limit`, 'DELETE');
+                else await callOutlineProxy(url, `/access-keys/${id}/data-limit`, 'PUT', { limit: { bytes: 1 } });
                 showToast(isBlocked ? "Enabled" : "Disabled", isBlocked ? "Key activated" : "Key blocked");
                 refreshData();
             } catch(e) { showToast("Error", "Action failed", 'error'); }
@@ -1167,7 +1136,6 @@ cat << 'EOF' > /var/www/html/index.html
             const name = document.getElementById('new-server-name').value.trim();
             const url = document.getElementById('new-server-url').value.trim();
             if(!url) return showToast("Missing", "API URL is required", "warn");
-            
             if (editingServerIndex > -1) {
                 serverList[editingServerIndex] = { name: name || "Server", url: url };
                 editingServerIndex = -1;
@@ -1178,8 +1146,7 @@ cat << 'EOF' > /var/www/html/index.html
                 serverList.push({ name: name || "Server", url: url });
                 showToast("Added", "Server added (Click Save & Sync)");
             }
-            renderServerList();
-            updateFilterOptions();
+            renderServerList(); updateFilterOptions();
             document.getElementById('new-server-name').value = '';
             document.getElementById('new-server-url').value = '';
         }
@@ -1208,8 +1175,7 @@ cat << 'EOF' > /var/www/html/index.html
             serverList.splice(index, 1);
             if (editingServerIndex === index) cancelEditServer();
             else if (editingServerIndex > index) editingServerIndex--;
-            renderServerList();
-            updateFilterOptions();
+            renderServerList(); updateFilterOptions();
         }
 
         function renderServerList() {
@@ -1229,7 +1195,7 @@ cat << 'EOF' > /var/www/html/index.html
                         <span class="font-mono text-slate-600 group-hover:text-indigo-600 underline decoration-slate-300 group-hover:decoration-indigo-400 underline-offset-2 text-xs truncate">${s.url}</span>
                     </div>
                     <div class="flex items-center gap-1 ml-2 shrink-0">
-                        <button onclick="copyKey('${s.url.replace(/'/g, "\\'")}')" class="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition" title="Copy API URL"><i data-lucide="copy" class="w-4 h-4"></i></button>
+                        <button onclick="copyKey('${s.url.replace(/'/g, "\\'")}', 'API URL Copied')" class="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition" title="Copy API URL"><i data-lucide="copy" class="w-4 h-4"></i></button>
                         <button onclick="editServer(${idx})" class="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition" title="Edit Server"><i data-lucide="pencil" class="w-4 h-4"></i></button>
                         <button onclick="removeServer(${idx})" class="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition" title="Delete Server"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
                     </div>`;
@@ -1254,14 +1220,13 @@ cat << 'EOF' > /var/www/html/index.html
         function copyPaymentInfo() {
             if (!payments || payments.length === 0) return showToast("Empty", "No payment methods to copy", "warn");
             const text = payments.map(p => `${p.name}: ${p.num}${p.owner ? ' (' + p.owner + ')' : ''}`).join('\n');
-            copyKey(text);
+            copyKey(text, 'Payment Info Copied');
         }
 
         async function saveGlobalSettings() {
             const btn = document.getElementById('header-save-btn');
             const originalHTML = btn.innerHTML;
-            btn.innerHTML = `<span>Saving...</span>`;
-            btn.disabled = true;
+            btn.innerHTML = `<span>Saving...</span>`; btn.disabled = true;
 
             const newPort = document.getElementById('conf-panel-port').value;
             if(newPort && newPort != currentPort) {
@@ -1275,7 +1240,9 @@ cat << 'EOF' > /var/www/html/index.html
             }
 
             const payload = {
-                api_urls: serverList, 
+                api_urls: serverList,
+                shop_title: document.getElementById('conf-shop-title').value.trim(),
+                sub_domain: document.getElementById('conf-sub-domain').value.trim(),
                 bot_token: document.getElementById('conf-bot-token').value,
                 admin_id: document.getElementById('conf-tg-id').value,
                 admin_username: document.getElementById('conf-admin-user').value,
@@ -1308,8 +1275,7 @@ cat << 'EOF' > /var/www/html/index.html
                         setTimeout(() => { window.location.port = newPort; }, 2000);
                     } else { 
                         setTimeout(() => {
-                            fetchServerConfig(); 
-                            refreshData();
+                            fetchServerConfig(); refreshData();
                             btn.innerHTML = originalHTML; btn.disabled = false;
                         }, 1200); 
                     } 
@@ -1340,8 +1306,7 @@ cat << 'EOF' > /var/www/html/index.html
             else {
                 serverList.forEach(s => {
                     const opt = document.createElement('option');
-                    opt.value = s.url;
-                    opt.text = s.name || s.url; 
+                    opt.value = s.url; opt.text = s.name || s.url; 
                     sel.appendChild(opt);
                 });
             }
@@ -1378,9 +1343,7 @@ cat << 'EOF' > /var/www/html/index.html
                     document.getElementById('key-limit').value = (displayBytes / 1048576).toFixed(2);
                     document.getElementById('key-unit').value = 'MB';
                 }
-            } else {
-                document.getElementById('key-limit').value = '';
-            }
+            } else { document.getElementById('key-limit').value = ''; }
             modal.classList.remove('hidden');
             setTimeout(() => { modal.classList.remove('opacity-0'); modalContent.classList.remove('scale-95'); }, 10);
             lucide.createIcons(); 
@@ -1389,8 +1352,7 @@ cat << 'EOF' > /var/www/html/index.html
         document.getElementById('key-form').addEventListener('submit', async (e) => { 
             e.preventDefault(); 
             const btn = document.getElementById('save-btn');
-            btn.innerHTML = 'Saving...';
-            btn.disabled = true; 
+            btn.innerHTML = 'Saving...'; btn.disabled = true; 
 
             const id = document.getElementById('key-id').value; 
             let name = document.getElementById('key-name').value.trim(); 
@@ -1418,7 +1380,6 @@ cat << 'EOF' > /var/www/html/index.html
                 if(inputVal > 0) { 
                     let newQuota = (unit === 'GB') ? Math.floor(inputVal * 1024 * 1024 * 1024) : Math.floor(inputVal * 1024 * 1024); 
                     let finalLimit = newQuota; 
-                    
                     if (targetId && isTopUp) { 
                         const mData = await callOutlineProxy(targetUrl, '/metrics/transfer', 'GET');
                         const currentRaw = (mData.bytesTransferredByUserId && mData.bytesTransferredByUserId[targetId]) || 0;
@@ -1432,20 +1393,15 @@ cat << 'EOF' > /var/www/html/index.html
                 } else { 
                     await callOutlineProxy(targetUrl, `/access-keys/${targetId}/data-limit`, 'DELETE');
                 } 
-                closeModal();
-                refreshData();
+                closeModal(); refreshData();
                 showToast("Saved", "Key updated successfully"); 
-            } catch(e) {
-                showToast("Error", "Failed to save key", 'error');
-            } finally {
-                btn.innerHTML = 'Save Key';
-                btn.disabled = false;
-            } 
+            } catch(e) { showToast("Error", "Failed to save key", 'error'); }
+            finally { btn.innerHTML = 'Save Key'; btn.disabled = false; } 
         });
 
-        function copyKey(text) {
+        function copyKey(text, title = 'Copied') {
             if (navigator.clipboard && window.isSecureContext) {
-                navigator.clipboard.writeText(text).then(() => showToast("Copied", "Copied to clipboard"));
+                navigator.clipboard.writeText(text).then(() => showToast(title, "Copied to clipboard"));
             } else {
                 const temp = document.createElement('textarea');
                 temp.value = text;
@@ -1453,7 +1409,7 @@ cat << 'EOF' > /var/www/html/index.html
                 temp.select();
                 document.execCommand('copy');
                 document.body.removeChild(temp);
-                showToast("Copied", "Copied to clipboard");
+                showToast(title, "Copied to clipboard");
             }
         }
     </script>
@@ -1461,7 +1417,6 @@ cat << 'EOF' > /var/www/html/index.html
 </html>
 EOF
 
-echo -e "${YELLOW}Configuring & Restarting Nginx...${NC}"
 cat << 'NGINX' > /etc/nginx/sites-available/default
 server {
     listen 80;
@@ -1478,6 +1433,12 @@ server {
         proxy_cache_bypass $http_upgrade;
     }
 
+    location /sub/ {
+        proxy_pass http://localhost:3000/sub/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+    }
+
     location / {
         try_files $uri $uri/ =404;
     }
@@ -1485,5 +1446,5 @@ server {
 NGINX
 systemctl restart nginx
 
-echo -e "${GREEN}Update Complete!${NC}"
+echo -e "${GREEN}=== STEP 2 COMPLETE! ===${NC}"
 echo -e "Panel URL: http://$(curl -s ifconfig.me)"
