@@ -6,7 +6,7 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Backend Installer (Updated with Telegram ID, Add Reseller & Proxy) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Backend Installer (Full Reseller Edit/Delete + Auth + Proxy) ===${NC}"
 
 # 1. Check Root
 if [ "$EUID" -ne 0 ]; then
@@ -14,28 +14,17 @@ if [ "$EUID" -ne 0 ]; then
   exit
 fi
 
-# 2. Update System & Install Dependencies
-echo -e "${YELLOW}Updating System...${NC}"
-apt update && apt upgrade -y
-apt install -y curl wget gnupg2 ca-certificates lsb-release nginx git
-
-# 3. Install Node.js 18
-echo -e "${YELLOW}Installing Node.js...${NC}"
-curl -fsSL https://deb.nodesource.com/setup_18.x | bash -
-apt install -y nodejs
-
-# 4. Setup Directory Structure
-echo -e "${YELLOW}Setting up directories...${NC}"
+# 2. Setup Directory Structure
 mkdir -p /root/vpn-shop
 
-# 5. Stop existing process if running
+# 3. Stop existing process if running
 if command -v pm2 &> /dev/null; then
     pm2 stop vpn-shop 2>/dev/null
     pm2 delete vpn-shop 2>/dev/null
 fi
 
-# 6. Create backend files (bot.js)
-echo -e "${YELLOW}Creating Backend Files...${NC}"
+# 4. Create backend files (bot.js)
+echo -e "${YELLOW}Writing /root/vpn-shop/bot.js...${NC}"
 cat << 'EOF' > /root/vpn-shop/bot.js
 const express = require('express');
 const cors = require('cors');
@@ -91,7 +80,76 @@ function saveResellers() {
     try { fs.writeFileSync(RESELLER_FILE, JSON.stringify(resellers, null, 4)); } catch(e) {}
 }
 
-// --- API ROUTES FOR SYNC & PROXY (FIXES OFFLINE ISSUE IN WEB PANEL) ---
+// --- PANEL AUTHENTICATION (CROSS-BROWSER VPS SYNCED) ---
+app.get('/api/auth-status', (req, res) => {
+    loadConfig();
+    const hasAccount = !!(config.panel_user && config.panel_pass);
+    const hasLockedApi = !!config.locked_api_url;
+    res.json({ hasAccount, hasLockedApi });
+});
+
+app.post('/api/verify-initial-api', async (req, res) => {
+    loadConfig();
+    const { apiUrl } = req.body;
+    if (!apiUrl) return res.status(400).json({ error: "API URL is required" });
+
+    if (config.locked_api_url && config.locked_api_url !== apiUrl.trim()) {
+        return res.status(403).json({ error: "Access Denied! Only the first registered API Key is allowed." });
+    }
+
+    try {
+        const cleanUrl = apiUrl.trim().replace(/\/$/, '') + '/server';
+        await axiosClient.get(cleanUrl);
+        if (!config.locked_api_url) {
+            config.locked_api_url = apiUrl.trim();
+            fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
+        }
+        res.json({ success: true, hasAccount: !!(config.panel_user && config.panel_pass) });
+    } catch (e) {
+        res.status(400).json({ error: "Invalid Outline API URL or Server Unreachable" });
+    }
+});
+
+app.post('/api/setup-credentials', (req, res) => {
+    loadConfig();
+    const { username, password } = req.body;
+    if (!username || !password) return res.status(400).json({ error: "Username and Password required" });
+    if (config.panel_user && config.panel_pass) {
+        return res.status(403).json({ error: "Account already exists. Please login." });
+    }
+    config.panel_user = username.trim();
+    config.panel_pass = password.trim();
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
+    res.json({ success: true });
+});
+
+app.post('/api/panel-login', (req, res) => {
+    loadConfig();
+    const { username, password } = req.body;
+    if (!config.panel_user || !config.panel_pass) {
+        return res.status(400).json({ error: "Account not set up yet" });
+    }
+    if (username.trim() === config.panel_user && password.trim() === config.panel_pass) {
+        res.json({ success: true });
+    } else {
+        res.status(401).json({ error: "Invalid Username or Password!" });
+    }
+});
+
+app.post('/api/change-credentials', (req, res) => {
+    loadConfig();
+    const { currentPassword, newUsername, newPassword } = req.body;
+    if (!newUsername || !newPassword) return res.status(400).json({ error: "New username & password required" });
+    if (config.panel_pass && currentPassword !== config.panel_pass) {
+        return res.status(401).json({ error: "Current Password is incorrect!" });
+    }
+    config.panel_user = newUsername.trim();
+    config.panel_pass = newPassword.trim();
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
+    res.json({ success: true });
+});
+
+// --- API ROUTES FOR SYNC & PROXY ---
 app.post('/api/outline-proxy', async (req, res) => {
     const { serverUrl, endpoint, method = 'GET', data = null } = req.body;
     if (!serverUrl || !endpoint) return res.status(400).json({ error: "Missing serverUrl or endpoint" });
@@ -171,7 +229,7 @@ app.post('/api/update-config', (req, res) => {
 app.post('/api/change-port', (req, res) => {
     const newPort = req.body.port;
     if(!newPort || isNaN(newPort)) return res.status(400).json({error: "Invalid Port"});
-    const nginxConfig = `server { listen ${newPort}; server_name _; root /var/www/html; index index.html; location / { try_files $uri $uri/ =404; } }`;
+    const nginxConfig = `server { listen ${newPort}; server_name _; root /var/www/html; index index.html; location /api/ { proxy_pass http://localhost:3000/api/; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection 'upgrade'; proxy_set_header Host $host; proxy_cache_bypass $http_upgrade; } location / { try_files $uri $uri/ =404; } }`;
     try { fs.writeFileSync('/etc/nginx/sites-available/default', nginxConfig); config.panel_port = parseInt(newPort); fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4)); exec('systemctl reload nginx', (error) => { if (error) { return res.status(500).json({error: "Failed to reload Nginx"}); } res.json({ success: true, message: `Port changed to ${newPort}` }); }); } catch (err) { res.status(500).json({ error: "Failed to write config" }); }
 });
 app.listen(3000, () => console.log('✅ Sync & Proxy Server running on Port 3000'));
@@ -216,7 +274,6 @@ function getDisplayData(keyId, rawUsage, rawLimit) {
     return { displayUsed, displayLimit, offset };
 }
 
-// *** SEARCH BY TELEGRAM ID OR KEY ID ***
 async function findKeyByTelegramId(telegramId) {
     const servers = getServers();
     const idTag = `[ID:${telegramId}]`;
@@ -422,6 +479,82 @@ function startBot() {
                     parse_mode: 'Markdown',
                     reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true }
                 });
+            }
+
+            // --- ADMIN EDIT RESELLER USERNAME ---
+            if (state.status === 'ADMIN_EDIT_RESELLER_USER') {
+                if(!isAdmin(chatId)) return;
+                const oldUsername = state.targetReseller;
+                const newUsername = text.trim();
+                const rIndex = resellers.findIndex(r => r.username === oldUsername);
+                if (rIndex === -1) {
+                    delete userStates[chatId];
+                    return bot.sendMessage(chatId, "❌ Reseller ရှာမတွေ့ပါ။", { reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true } });
+                }
+                if (oldUsername !== newUsername && resellers.some(r => r.username.toLowerCase() === newUsername.toLowerCase())) {
+                    return bot.sendMessage(chatId, "❌ ဒီ Username ရှိပြီးသားဖြစ်နေပါတယ်။ တခြား Username ရိုက်ထည့်ပါ:");
+                }
+
+                resellers[rIndex].username = newUsername;
+                saveResellers();
+
+                // Update existing keys tagged with (R-oldUsername) on all servers
+                try {
+                    const keys = await getAllKeysFromAllServers(k => k.name && k.name.includes(`(R-${oldUsername})`));
+                    for (const k of keys) {
+                        const updatedKeyName = k.name.replace(`(R-${oldUsername})`, `(R-${newUsername})`);
+                        await axiosClient.put(`${k._serverUrl}/access-keys/${k.id}/name`, { name: updatedKeyName });
+                    }
+                } catch(e) {}
+
+                delete userStates[chatId];
+                return bot.sendMessage(chatId, `✅ **Username ပြောင်းလဲခြင်း အောင်မြင်ပါသည်!**\n\n👤 Old: \`${oldUsername}\`\n👤 New: \`${newUsername}\``, {
+                    parse_mode: 'Markdown',
+                    reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true }
+                });
+            }
+
+            // --- ADMIN EDIT RESELLER PASSWORD ---
+            if (state.status === 'ADMIN_EDIT_RESELLER_PASS') {
+                if(!isAdmin(chatId)) return;
+                const targetReseller = state.targetReseller;
+                const newPass = text.trim();
+                const rIndex = resellers.findIndex(r => r.username === targetReseller);
+                if (rIndex !== -1) {
+                    resellers[rIndex].password = newPass;
+                    saveResellers();
+                    bot.sendMessage(chatId, `✅ **Password ပြောင်းလဲခြင်း အောင်မြင်ပါသည်!**\n\n👤 Reseller: \`${targetReseller}\`\n🔑 New Password: \`${newPass}\``, {
+                        parse_mode: 'Markdown',
+                        reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true }
+                    });
+                } else {
+                    bot.sendMessage(chatId, "❌ Reseller ရှာမတွေ့ပါ။", { reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true } });
+                }
+                delete userStates[chatId];
+                return;
+            }
+
+            // --- ADMIN EDIT / SET RESELLER BALANCE ---
+            if (state.status === 'ADMIN_EDIT_RESELLER_BAL') {
+                if(!isAdmin(chatId)) return;
+                const targetReseller = state.targetReseller;
+                const newBal = parseInt(text.trim());
+                if (isNaN(newBal)) {
+                    return bot.sendMessage(chatId, "❌ ဂဏန်းသီးသန့်သာ ရိုက်ထည့်ပါ (ဥပမာ - 50000):");
+                }
+                const rIndex = resellers.findIndex(r => r.username === targetReseller);
+                if (rIndex !== -1) {
+                    resellers[rIndex].balance = newBal;
+                    saveResellers();
+                    bot.sendMessage(chatId, `✅ **Balance ပြင်ဆင်ခြင်း အောင်မြင်ပါသည်!**\n\n👤 Reseller: \`${targetReseller}\`\n💰 Current Balance: ${newBal} Ks`, {
+                        parse_mode: 'Markdown',
+                        reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true }
+                    });
+                } else {
+                    bot.sendMessage(chatId, "❌ Reseller ရှာမတွေ့ပါ။", { reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true } });
+                }
+                delete userStates[chatId];
+                return;
             }
 
             if (state.status === 'ADMIN_BROADCAST_MSG') {
@@ -707,7 +840,6 @@ function startBot() {
             try {
                 const expireDate = getMyanmarDate(TRIAL_DAYS);
                 const username = q.from.username ? `@${q.from.username}` : '';
-                // *** INCLUDE TELEGRAM ID IN KEY NAME ***
                 const name = `TEST_${userFullName.replace(/\|/g, '').trim()} ${username} [ID:${chatId}] | ${expireDate}`; 
                 const limitBytes = Math.floor(TRIAL_GB * 1024 * 1024 * 1024);
                 
@@ -824,18 +956,110 @@ function startBot() {
                 return;
             }
 
+            // --- SHOW RESELLERS LIST ---
             if (data === 'admin_resellers') {
                 if (!resellers || resellers.length === 0) return bot.sendMessage(chatId, "❌ No resellers registered.");
                 let keyboard = [];
                 resellers.forEach(r => {
-                    keyboard.push([{ text: `👤 ${r.username} (${r.balance} Ks)`, callback_data: `admin_rlist_${r.username}` }]);
+                    keyboard.push([{ text: `👤 ${r.username} (${r.balance} Ks)`, callback_data: `admin_rmenu_${r.username}` }]);
                 });
-                bot.sendMessage(chatId, "👥 **Select a Reseller:**", { parse_mode: 'Markdown', reply_markup: { inline_keyboard: keyboard } });
+                bot.sendMessage(chatId, "👥 **Select a Reseller to Manage:**", { parse_mode: 'Markdown', reply_markup: { inline_keyboard: keyboard } });
                 return;
             }
 
+            // --- SELECTED RESELLER MANAGEMENT MENU (EDIT / DELETE / VIEW KEYS) ---
+            if (data.startsWith('admin_rmenu_')) {
+                const targetReseller = data.replace('admin_rmenu_', '');
+                const reseller = resellers.find(r => r.username === targetReseller);
+                if (!reseller) return bot.sendMessage(chatId, "❌ Reseller မတွေ့ပါ။");
+
+                const msg = `👤 **Reseller Details & Management**\n` +
+                            `--------------------------------\n` +
+                            `🆔 **Username:** \`${reseller.username}\`\n` +
+                            `🔑 **Password:** \`${reseller.password}\`\n` +
+                            `💰 **Balance:** ${reseller.balance} Ks\n\n` +
+                            `ပြုလုပ်လိုသည့် လုပ်ဆောင်ချက်ကို ရွေးချယ်ပါ-`;
+
+                const kb = [
+                    [
+                        { text: "✏️ Edit Username", callback_data: `red_user_${reseller.username}` },
+                        { text: "🔑 Edit Password", callback_data: `red_pass_${reseller.username}` }
+                    ],
+                    [
+                        { text: "💰 Set / Edit Balance", callback_data: `red_bal_${reseller.username}` },
+                        { text: "👥 View Created Keys", callback_data: `admin_rlist_${reseller.username}` }
+                    ],
+                    [
+                        { text: "🗑️ Delete Reseller", callback_data: `red_del_confirm_${reseller.username}` }
+                    ],
+                    [
+                        { text: "🔙 Back to Resellers", callback_data: "admin_resellers" }
+                    ]
+                ];
+
+                bot.sendMessage(chatId, msg, { parse_mode: 'Markdown', reply_markup: { inline_keyboard: kb } });
+                return;
+            }
+
+            // --- EDIT RESELLER USERNAME PROMPT ---
+            if (data.startsWith('red_user_')) {
+                const targetReseller = data.replace('red_user_', '');
+                userStates[chatId] = { status: 'ADMIN_EDIT_RESELLER_USER', targetReseller: targetReseller };
+                bot.sendMessage(chatId, `✏️ **Edit Username (${targetReseller})**\n\nပြောင်းလဲလိုသည့် **Username အသစ်** ကို ရိုက်ထည့်ပါ:`, { parse_mode: 'Markdown', reply_markup: { force_reply: true } });
+                return;
+            }
+
+            // --- EDIT RESELLER PASSWORD PROMPT ---
+            if (data.startsWith('red_pass_')) {
+                const targetReseller = data.replace('red_pass_', '');
+                userStates[chatId] = { status: 'ADMIN_EDIT_RESELLER_PASS', targetReseller: targetReseller };
+                bot.sendMessage(chatId, `🔑 **Edit Password (${targetReseller})**\n\nပြောင်းလဲလိုသည့် **Password အသစ်** ကို ရိုက်ထည့်ပါ:`, { parse_mode: 'Markdown', reply_markup: { force_reply: true } });
+                return;
+            }
+
+            // --- EDIT RESELLER BALANCE PROMPT ---
+            if (data.startsWith('red_bal_')) {
+                const targetReseller = data.replace('red_bal_', '');
+                userStates[chatId] = { status: 'ADMIN_EDIT_RESELLER_BAL', targetReseller: targetReseller };
+                bot.sendMessage(chatId, `💰 **Set Balance (${targetReseller})**\n\nထားရှိလိုသည့် **Balance (Ks)** ပမာဏအသစ်ကို ဂဏန်းသီးသန့် ရိုက်ထည့်ပါ:`, { parse_mode: 'Markdown', reply_markup: { force_reply: true } });
+                return;
+            }
+
+            // --- DELETE RESELLER CONFIRMATION ---
+            if (data.startsWith('red_del_confirm_')) {
+                const targetReseller = data.replace('red_del_confirm_', '');
+                bot.sendMessage(chatId, `⚠️ **သတိပေးချက်!**\n\nReseller **\`${targetReseller}\`** ကို အပြီးတိုင် ဖျက်ပစ်ရန် သေချာပါသလား?`, {
+                    parse_mode: 'Markdown',
+                    reply_markup: {
+                        inline_keyboard: [
+                            [
+                                { text: "✅ Yes, Delete", callback_data: `red_del_exec_${targetReseller}` },
+                                { text: "❌ Cancel", callback_data: `admin_rmenu_${targetReseller}` }
+                            ]
+                        ]
+                    }
+                });
+                return;
+            }
+
+            // --- EXECUTE DELETE RESELLER ---
+            if (data.startsWith('red_del_exec_')) {
+                const targetReseller = data.replace('red_del_exec_', '');
+                const rIndex = resellers.findIndex(r => r.username === targetReseller);
+                if (rIndex !== -1) {
+                    resellers.splice(rIndex, 1);
+                    saveResellers();
+                    bot.deleteMessage(chatId, q.message.message_id).catch(()=>{});
+                    bot.sendMessage(chatId, `🗑️ Reseller **\`${targetReseller}\`** ကို အောင်မြင်စွာ ဖျက်ပြီးပါပြီ။`, { parse_mode: 'Markdown' });
+                } else {
+                    bot.sendMessage(chatId, "❌ Reseller ရှာမတွေ့ပါ။");
+                }
+                return;
+            }
+
+            // --- VIEW RESELLER CREATED KEYS ---
             if (data.startsWith('admin_rlist_')) {
-                const targetReseller = data.split('_')[2];
+                const targetReseller = data.replace('admin_rlist_', '');
                 bot.sendMessage(chatId, `🔎 Finding users for **${targetReseller}**...`, { parse_mode: 'Markdown' });
                 try {
                     const keys = await getAllKeysFromAllServers(k => k.name.includes(`(R-${targetReseller})`));
@@ -1045,7 +1269,6 @@ function startBot() {
                 try { 
                     const expireDate = getMyanmarDate(plan.days); 
                     const limit = plan.gb * 1024 * 1024 * 1024; 
-                    // *** INCLUDE TELEGRAM ID (buyerId) IN KEY NAME ***
                     let finalName = `${name.replace(/\|/g,'').trim()} ${username ? '@'+username : ''} [ID:${buyerId}] | ${expireDate}`; 
                     
                     const createdData = await createKeyOnServer(targetServerIndex, finalName, limit);
@@ -1271,68 +1494,11 @@ function startBot() {
 }
 EOF
 
-# 7. Install Node Modules
-echo -e "${YELLOW}Installing Node Modules...${NC}"
+# 5. Restart Bot with PM2
 cd /root/vpn-shop
-cat << 'PKG' > package.json
-{
-  "name": "vpn-shop",
-  "version": "1.0.0",
-  "description": "Outline Telegram Bot & Panel",
-  "main": "bot.js",
-  "scripts": {
-    "start": "node bot.js"
-  },
-  "dependencies": {
-    "axios": "^1.6.0",
-    "body-parser": "^1.20.2",
-    "cors": "^2.8.5",
-    "express": "^4.18.2",
-    "moment-timezone": "^0.5.43",
-    "node-telegram-bot-api": "^0.63.0"
-  }
-}
-PKG
-npm install
-
-# 8. Setup Nginx (Backend Proxy)
-echo -e "${YELLOW}Configuring Nginx...${NC}"
-cat << 'NGINX' > /etc/nginx/sites-available/default
-server {
-    listen 80;
-    server_name _;
-    
-    location /api/ {
-        proxy_pass http://localhost:3000/api/;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host $host;
-        proxy_cache_bypass $http_upgrade;
-    }
-
-    location / {
-        return 200 'VPN Bot is Running!';
-        add_header Content-Type text/plain;
-    }
-}
-NGINX
-systemctl reload nginx
-
-# 9. Setup Firewall (UFW)
-if ufw status | grep -q "Status: active"; then
-    echo -e "${YELLOW}Configuring Firewall...${NC}"
-    ufw allow 80/tcp
-    ufw allow 3000/tcp
-fi
-
-# 10. Start Bot with PM2
-echo -e "${YELLOW}Starting Bot Process...${NC}"
-npm install -g pm2
 pm2 start bot.js --name "vpn-shop"
-pm2 startup
 pm2 save
 
 echo -e "${GREEN}==========================================${NC}"
-echo -e "${GREEN} INSTALLATION COMPLETE! ${NC}"
+echo -e "${GREEN} BACKEND UPDATED SUCCESSFULLY! ${NC}"
 echo -e "${GREEN}==========================================${NC}"
