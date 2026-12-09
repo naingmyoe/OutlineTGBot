@@ -1,4 +1,3 @@
-
 #!/bin/bash
 
 GREEN='\033[0;32m'
@@ -6,7 +5,7 @@ YELLOW='\033[1;33m'
 RED='\033[0;31m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Web Panel Installer (Outline + Hiddify Dual Copy) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Web Panel Installer (With Database Screen & Analytics) ===${NC}"
 
 if [ "$EUID" -ne 0 ]; then
   echo -e "${RED}Please run as root${NC}"
@@ -129,7 +128,7 @@ cat << 'EOF' > /var/www/html/index.html
         
         <div id="drawer-backdrop" onclick="closeDrawer()" class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-40 hidden lg:hidden transition-opacity opacity-0"></div>
 
-        <!-- Sidebar -->
+        <!-- Sidebar (Menu Drawer) -->
         <aside id="menu-drawer" class="fixed inset-y-0 left-0 z-50 w-72 bg-slate-900 text-white flex flex-col transform -translate-x-full lg:translate-x-0 transition-transform duration-300 ease-in-out shadow-2xl lg:shadow-none">
             <div class="p-6 flex items-center justify-between border-b border-slate-800/80">
                 <div class="flex items-center space-x-3">
@@ -153,6 +152,10 @@ cat << 'EOF' > /var/www/html/index.html
                 <button onclick="navigate('dashboard')" id="nav-dashboard" class="nav-item active w-full flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold transition-all">
                     <i data-lucide="layout-dashboard" class="w-5 h-5"></i>
                     <span>Dashboard & Keys</span>
+                </button>
+                <button onclick="navigate('database')" id="nav-database" class="nav-item w-full flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold transition-all">
+                    <i data-lucide="database" class="w-5 h-5"></i>
+                    <span>Database</span>
                 </button>
 
                 <p class="px-3 text-[10px] font-bold uppercase tracking-widest text-slate-500 mt-6 mb-2 pt-4 border-t border-slate-800/80">Configuration</p>
@@ -280,6 +283,98 @@ cat << 'EOF' > /var/www/html/index.html
                     </div>
 
                     <div id="keys-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-6"></div>
+                </div>
+
+                <!-- VIEW: DATABASE SCREEN -->
+                <div id="view-database" class="view-section hidden space-y-6">
+                    <!-- Overall Database Summary Banner -->
+                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 sm:gap-4">
+                        <div class="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
+                            <div class="flex items-center justify-between mb-1">
+                                <span class="text-[11px] font-bold uppercase text-slate-400">Total Keys</span>
+                                <i data-lucide="database" class="w-4 h-4 text-indigo-500"></i>
+                            </div>
+                            <p id="db-overall-total" class="text-2xl font-bold text-slate-900">0</p>
+                        </div>
+                        <div class="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
+                            <div class="flex items-center justify-between mb-1">
+                                <span class="text-[11px] font-bold uppercase text-slate-400">Total Traffic</span>
+                                <i data-lucide="hard-drive" class="w-4 h-4 text-blue-500"></i>
+                            </div>
+                            <p id="db-overall-traffic" class="text-2xl font-bold text-blue-600 truncate">0 B</p>
+                        </div>
+                        <div class="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
+                            <div class="flex items-center justify-between mb-1">
+                                <span class="text-[11px] font-bold uppercase text-slate-400">Active Keys</span>
+                                <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-500"></i>
+                            </div>
+                            <p id="db-overall-active" class="text-2xl font-bold text-emerald-600">0</p>
+                        </div>
+                        <div class="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
+                            <div class="flex items-center justify-between mb-1">
+                                <span class="text-[11px] font-bold uppercase text-slate-400">Online Keys</span>
+                                <span class="w-2 h-2 rounded-full bg-cyan-500 animate-ping"></span>
+                            </div>
+                            <p id="db-overall-online" class="text-2xl font-bold text-cyan-600">0</p>
+                        </div>
+                        <div class="col-span-2 sm:col-span-1 bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
+                            <div class="flex items-center justify-between mb-1">
+                                <span class="text-[11px] font-bold uppercase text-slate-400">End Keys</span>
+                                <i data-lucide="x-octagon" class="w-4 h-4 text-rose-500"></i>
+                            </div>
+                            <p id="db-overall-end" class="text-2xl font-bold text-rose-600">0</p>
+                        </div>
+                    </div>
+
+                    <!-- Server Cards Section -->
+                    <div class="space-y-3">
+                        <div class="flex items-center justify-between">
+                            <h3 class="text-sm font-bold text-slate-800 flex items-center gap-2">
+                                <i data-lucide="server" class="w-4 h-4 text-indigo-600"></i>
+                                <span>Servers Database Overview (Card View)</span>
+                            </h3>
+                            <span class="text-xs text-slate-400">Tap any server card to filter keys below</span>
+                        </div>
+                        <div id="db-server-cards" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5"></div>
+                    </div>
+
+                    <!-- All Keys & Filter Section -->
+                    <div class="space-y-4 pt-2 border-t border-slate-200/80">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <h3 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                                <i data-lucide="layers" class="w-4 h-4 text-indigo-600"></i>
+                                <span>Database All Keys</span>
+                                <span id="db-filtered-badge" class="text-xs bg-indigo-100 text-indigo-700 font-bold px-2.5 py-0.5 rounded-full">0 Keys</span>
+                            </h3>
+                        </div>
+
+                        <!-- Server Name Quick Filter Pills -->
+                        <div id="db-server-pills" class="flex flex-wrap items-center gap-2"></div>
+
+                        <!-- Search & Dropdown Filters -->
+                        <div class="bg-white p-3.5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col md:flex-row gap-3 justify-between items-stretch md:items-center">
+                            <div class="relative flex-1">
+                                <div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                                    <i data-lucide="search" class="w-4 h-4"></i>
+                                </div>
+                                <input type="text" id="db-key-search" oninput="applyDatabaseFilter()" placeholder="Search key name, server, or ID..." class="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none transition">
+                            </div>
+                            <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                <select id="db-server-filter" onchange="applyDatabaseFilter()" class="w-full sm:w-48 bg-slate-50 border border-slate-200 text-slate-700 text-sm font-medium rounded-xl focus:ring-2 focus:ring-indigo-500 p-2 outline-none">
+                                    <option value="all">All Servers (All Key)</option>
+                                </select>
+                                <select id="db-status-filter" onchange="applyDatabaseFilter()" class="w-full sm:w-44 bg-slate-50 border border-slate-200 text-slate-700 text-sm font-medium rounded-xl focus:ring-2 focus:ring-indigo-500 p-2 outline-none">
+                                    <option value="all">All Status</option>
+                                    <option value="active">Active Keys</option>
+                                    <option value="online">Online Keys</option>
+                                    <option value="end">End / Expired Keys</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <!-- Filtered Key Cards Grid -->
+                        <div id="db-keys-list" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-6"></div>
+                    </div>
                 </div>
 
                 <!-- VIEW 2: SERVERS, SECURITY & DOMAINS -->
@@ -602,6 +697,9 @@ cat << 'EOF' > /var/www/html/index.html
         let serverList = []; 
         let globalAllKeys = []; 
         let globalUsageMap = {};
+        let prevUsageMap = {};
+        let onlineCompositeIds = new Set();
+        let lastServerResults = [];
         let globalOffsets = {};
         let refreshInterval;
         let payments = [], plans = [], resellerPlans = [], resellers = [], domainMap = [];
@@ -611,6 +709,7 @@ cat << 'EOF' > /var/www/html/index.html
 
         const pageMeta = {
             dashboard: { title: 'Dashboard & Keys', subtitle: 'Monitor active keys, traffic usage, and node status', isSettings: false },
+            database:  { title: 'Database & Server Stats', subtitle: 'Server cards, Total/Active/Online/End keys breakdown, and All Keys filter', isSettings: false },
             server:    { title: 'Servers & Security', subtitle: 'Manage Outline API endpoints, Hiddify profile settings, and domains', isSettings: true },
             bot:       { title: 'Telegram Bot Config', subtitle: 'Configure bot token, admin IDs, welcome messages, and menu buttons', isSettings: true },
             reseller:  { title: 'Reseller Management', subtitle: 'Manage reseller accounts, wallet balances, and wholesale plans', isSettings: true },
@@ -798,6 +897,7 @@ cat << 'EOF' > /var/www/html/index.html
                 document.getElementById('header-create-btn').classList.remove('hidden');
                 document.getElementById('header-save-btn').classList.add('hidden');
             }
+            if (viewId === 'database') renderDatabaseView();
             closeDrawer();
             lucide.createIcons();
         }
@@ -834,6 +934,45 @@ cat << 'EOF' > /var/www/html/index.html
             if (!bytes || bytes === 0) return '0 B';
             const i = parseInt(Math.floor(Math.log(bytes) / Math.log(1024)));
             return (bytes / Math.pow(1024, i)).toFixed(2) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i];
+        }
+
+        function analyzeKeyState(key, usageMap) {
+            const serverUrl = key._serverUrl;
+            const compositeId = `${serverUrl}::${key.id}`;
+            const rawLimit = key.dataLimit ? key.dataLimit.bytes : 0;
+            const rawUsage = usageMap[compositeId] || 0;
+
+            let offset = globalOffsets[key.id] || 0;
+            if (rawUsage < offset) offset = 0;
+
+            const displayUsed = Math.max(0, rawUsage - offset);
+            const displayLimit = rawLimit > 0 ? Math.max(0, rawLimit - offset) : 0;
+
+            const fullName = key.name || 'No Name';
+            const cleanDisplayName = fullName.split('|')[0].replace(/\[ID:\d+\]/g, '').trim();
+            const rawNameForEdit = fullName.split('|')[0].trim();
+            let expireDate = null;
+            if (fullName.includes('|')) {
+                const parts = fullName.split('|');
+                const potentialDate = parts[parts.length - 1].trim();
+                if (/^\d{4}-\d{2}-\d{2}$/.test(potentialDate)) expireDate = potentialDate;
+            }
+
+            const today = new Date().toISOString().split('T')[0];
+            const isBlocked = (rawLimit > 0 && rawLimit <= 5000) || fullName.startsWith("🔴");
+            const isExpired = Boolean(expireDate && expireDate < today);
+            const isDataExhausted = (rawLimit > 5000 && rawUsage >= rawLimit);
+
+            // End key = Expired, Data Exhausted, or Blocked/Disabled
+            const isEnd = isBlocked || isExpired || isDataExhausted;
+            const isActive = !isEnd;
+            const isOnline = isActive && (key.online === true || onlineCompositeIds.has(compositeId));
+
+            return {
+                compositeId, rawLimit, rawUsage, displayUsed, displayLimit,
+                fullName, cleanDisplayName, rawNameForEdit, expireDate,
+                isBlocked, isExpired, isDataExhausted, isEnd, isActive, isOnline
+            };
         }
 
         async function fetchServerConfig() {
@@ -910,6 +1049,20 @@ cat << 'EOF' > /var/www/html/index.html
                 select.appendChild(opt);
             });
             if ([...select.options].some(o => o.value === currentVal)) select.value = currentVal;
+
+            // Update Database Server Filter Dropdown
+            const dbSelect = document.getElementById('db-server-filter');
+            if (dbSelect) {
+                const dbCurrent = dbSelect.value;
+                dbSelect.innerHTML = '<option value="all">All Servers (All Key)</option>';
+                serverList.forEach(s => {
+                    const opt = document.createElement('option');
+                    opt.value = s.url;
+                    opt.text = `${s.name || "Server"}`;
+                    dbSelect.appendChild(opt);
+                });
+                if ([...dbSelect.options].some(o => o.value === dbCurrent)) dbSelect.value = dbCurrent;
+            }
         }
 
         function applyFilter() {
@@ -926,16 +1079,203 @@ cat << 'EOF' > /var/www/html/index.html
             }
 
             filteredKeys.forEach(k => {
-                const compositeId = `${k._serverUrl}::${k.id}`;
-                const rawUsage = globalUsageMap[compositeId] || 0; 
-                let offset = globalOffsets[k.id] || 0;
-                if(rawUsage < offset) offset = 0;
-                totalBytes += Math.max(0, rawUsage - offset);
+                const st = analyzeKeyState(k, globalUsageMap);
+                totalBytes += st.displayUsed;
             });
 
             document.getElementById('total-keys').textContent = filteredKeys.length;
             document.getElementById('total-usage').textContent = formatBytes(totalBytes);
-            renderDashboard(filteredKeys, globalUsageMap);
+            renderKeyCardsGrid('keys-list', filteredKeys, globalUsageMap);
+        }
+
+        function selectDbServerFilter(serverUrl) {
+            const dbSelect = document.getElementById('db-server-filter');
+            if (dbSelect) {
+                dbSelect.value = serverUrl;
+                applyDatabaseFilter();
+            }
+        }
+
+        function renderDatabaseView() {
+            const cardsContainer = document.getElementById('db-server-cards');
+            const pillsContainer = document.getElementById('db-server-pills');
+            if (!cardsContainer || !pillsContainer) return;
+
+            let overallTotal = 0;
+            let overallTraffic = 0;
+            let overallActive = 0;
+            let overallOnline = 0;
+            let overallEnd = 0;
+
+            cardsContainer.innerHTML = '';
+
+            // Build Server list combining configured servers and live status results
+            const displayServers = serverList.length > 0
+                ? serverList.map((s, idx) => {
+                    const live = lastServerResults.find(r => r.url === s.url);
+                    return {
+                        name: s.name || `Server ${idx + 1}`,
+                        url: s.url,
+                        online: live ? live.online : false
+                    };
+                })
+                : lastServerResults.map((r, idx) => ({
+                    name: r.name || `Server ${idx + 1}`,
+                    url: r.url,
+                    online: r.online
+                }));
+
+            if (displayServers.length === 0) {
+                cardsContainer.innerHTML = `<div class="col-span-full text-center py-10 bg-white rounded-2xl border border-dashed border-slate-300 text-slate-400 text-sm">No servers configured yet.</div>`;
+            }
+
+            displayServers.forEach(srv => {
+                const srvKeys = globalAllKeys.filter(k => k._serverUrl === srv.url);
+                let totalKeys = srvKeys.length;
+                let totalTraffic = 0;
+                let activeKeys = 0;
+                let onlineKeys = 0;
+                let endKeys = 0;
+
+                srvKeys.forEach(k => {
+                    const st = analyzeKeyState(k, globalUsageMap);
+                    totalTraffic += st.displayUsed;
+                    if (st.isEnd) endKeys++;
+                    if (st.isActive) activeKeys++;
+                    if (st.isOnline) onlineKeys++;
+                });
+
+                overallTotal += totalKeys;
+                overallTraffic += totalTraffic;
+                overallActive += activeKeys;
+                overallOnline += onlineKeys;
+                overallEnd += endKeys;
+
+                const srvUrlEsc = srv.url.replace(/'/g, "\\'");
+                const card = document.createElement('div');
+                card.onclick = () => selectDbServerFilter(srv.url);
+                card.className = "cursor-pointer group bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:shadow-md hover:border-indigo-300 transition-all";
+                card.innerHTML = `
+                    <div class="flex items-center justify-between mb-4 pb-3 border-b border-slate-100">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div class="p-2.5 rounded-xl ${srv.online ? 'bg-indigo-50 text-indigo-600' : 'bg-red-50 text-red-500'} group-hover:bg-indigo-600 group-hover:text-white transition">
+                                <i data-lucide="server" class="w-5 h-5"></i>
+                            </div>
+                            <div class="min-w-0">
+                                <h4 class="font-bold text-slate-900 text-base truncate">${srv.name}</h4>
+                                <p class="text-[11px] font-mono text-slate-400 truncate">${srv.url}</p>
+                            </div>
+                        </div>
+                        <span class="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 ${srv.online ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600'}">
+                            ${srv.online ? '● Online' : '● Offline'}
+                        </span>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-2.5 mb-3">
+                        <div class="bg-slate-50 p-3 rounded-xl border border-slate-100">
+                            <span class="text-[10px] font-bold uppercase text-slate-400 block">Total Keys</span>
+                            <span class="text-lg font-bold text-slate-900">${totalKeys}</span>
+                        </div>
+                        <div class="bg-blue-50/60 p-3 rounded-xl border border-blue-100/70">
+                            <span class="text-[10px] font-bold uppercase text-blue-500 block">Total Traffic</span>
+                            <span class="text-lg font-bold text-blue-700">${formatBytes(totalTraffic)}</span>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-3 gap-2 text-center">
+                        <div class="bg-emerald-50/70 py-2 px-1.5 rounded-xl border border-emerald-100">
+                            <span class="text-[10px] font-bold uppercase text-emerald-600 block">Active</span>
+                            <span class="text-sm font-bold text-emerald-700">${activeKeys}</span>
+                        </div>
+                        <div class="bg-cyan-50/70 py-2 px-1.5 rounded-xl border border-cyan-100">
+                            <span class="text-[10px] font-bold uppercase text-cyan-600 block">Online</span>
+                            <span class="text-sm font-bold text-cyan-700">${onlineKeys}</span>
+                        </div>
+                        <div class="bg-rose-50/70 py-2 px-1.5 rounded-xl border border-rose-100">
+                            <span class="text-[10px] font-bold uppercase text-rose-600 block">End</span>
+                            <span class="text-sm font-bold text-rose-700">${endKeys}</span>
+                        </div>
+                    </div>
+                `;
+                cardsContainer.appendChild(card);
+            });
+
+            document.getElementById('db-overall-total').textContent = overallTotal;
+            document.getElementById('db-overall-traffic').textContent = formatBytes(overallTraffic);
+            document.getElementById('db-overall-active').textContent = overallActive;
+            document.getElementById('db-overall-online').textContent = overallOnline;
+            document.getElementById('db-overall-end').textContent = overallEnd;
+
+            // Quick Filter Pills (All Keys + Each Server Name)
+            const currentFilter = document.getElementById('db-server-filter').value || 'all';
+            pillsContainer.innerHTML = '';
+
+            const allBtn = document.createElement('button');
+            allBtn.onclick = () => selectDbServerFilter('all');
+            allBtn.className = `px-3.5 py-1.5 rounded-xl text-xs font-bold transition border ${currentFilter === 'all' ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300'}`;
+            allBtn.textContent = `All Keys (${globalAllKeys.length})`;
+            pillsContainer.appendChild(allBtn);
+
+            displayServers.forEach(srv => {
+                const count = globalAllKeys.filter(k => k._serverUrl === srv.url).length;
+                const isSelected = currentFilter === srv.url;
+                const btn = document.createElement('button');
+                btn.onclick = () => selectDbServerFilter(srv.url);
+                btn.className = `px-3.5 py-1.5 rounded-xl text-xs font-bold transition border ${isSelected ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300'}`;
+                btn.textContent = `${srv.name} (${count})`;
+                pillsContainer.appendChild(btn);
+            });
+
+            applyDatabaseFilter();
+            lucide.createIcons();
+        }
+
+        function applyDatabaseFilter() {
+            const srvFilter = document.getElementById('db-server-filter').value;
+            const statusFilter = document.getElementById('db-status-filter').value;
+            const searchVal = (document.getElementById('db-key-search').value || '').toLowerCase().trim();
+
+            let filtered = globalAllKeys;
+
+            if (srvFilter !== 'all') {
+                filtered = filtered.filter(k => k._serverUrl === srvFilter);
+            }
+
+            if (statusFilter !== 'all') {
+                filtered = filtered.filter(k => {
+                    const st = analyzeKeyState(k, globalUsageMap);
+                    if (statusFilter === 'active') return st.isActive;
+                    if (statusFilter === 'online') return st.isOnline;
+                    if (statusFilter === 'end') return st.isEnd;
+                    return true;
+                });
+            }
+
+            if (searchVal) {
+                filtered = filtered.filter(k =>
+                    (k.name || '').toLowerCase().includes(searchVal) ||
+                    (k._serverName || '').toLowerCase().includes(searchVal) ||
+                    String(k.id).includes(searchVal)
+                );
+            }
+
+            const badge = document.getElementById('db-filtered-badge');
+            if (badge) badge.textContent = `${filtered.length} Keys`;
+
+            // Update pill active state without rebuilding server cards unnecessarily
+            const pills = document.querySelectorAll('#db-server-pills button');
+            pills.forEach((btn, idx) => {
+                const isAll = idx === 0 && srvFilter === 'all';
+                const targetUrl = idx > 0 && serverList[idx - 1] ? serverList[idx - 1].url : null;
+                const isMatch = isAll || (targetUrl && targetUrl === srvFilter);
+                if (isMatch) {
+                    btn.className = 'px-3.5 py-1.5 rounded-xl text-xs font-bold transition border bg-indigo-600 text-white border-indigo-600 shadow-xs';
+                } else {
+                    btn.className = 'px-3.5 py-1.5 rounded-xl text-xs font-bold transition border bg-white text-slate-600 border-slate-200 hover:border-indigo-300';
+                }
+            });
+
+            renderKeyCardsGrid('db-keys-list', filtered, globalUsageMap);
         }
         
         function startAutoRefresh() {
@@ -954,9 +1294,11 @@ cat << 'EOF' > /var/www/html/index.html
                 ]);
                 globalOffsets = await offRes.json();
                 const results = await statusRes.json();
+                lastServerResults = results;
 
                 let allKeys = [];
-                globalUsageMap = {}; 
+                const newUsageMap = {};
+                const nextOnlineSet = new Set();
                 const breakdown = document.getElementById('server-breakdown');
                 breakdown.innerHTML = '';
 
@@ -972,7 +1314,12 @@ cat << 'EOF' > /var/www/html/index.html
                         }));
                         allKeys = allKeys.concat(mappedKeys);
                         Object.entries(res.metrics || {}).forEach(([k, v]) => { 
-                            globalUsageMap[`${res.url}::${k}`] = v; 
+                            const compId = `${res.url}::${k}`;
+                            newUsageMap[compId] = v;
+                            // Detect active traffic flow (online key) since last poll
+                            if (prevUsageMap[compId] !== undefined && v > prevUsageMap[compId]) {
+                                nextOnlineSet.add(compId);
+                            }
                         });
                         breakdown.innerHTML += `
                             <div class="flex justify-between items-center text-xs">
@@ -988,69 +1335,58 @@ cat << 'EOF' > /var/www/html/index.html
                     }
                 });
                 
+                prevUsageMap = { ...newUsageMap };
+                globalUsageMap = newUsageMap;
+                onlineCompositeIds = nextOnlineSet;
                 globalAllKeys = allKeys; 
+
                 applyFilter();
+                if (!document.getElementById('view-database').classList.contains('hidden')) {
+                    renderDatabaseView();
+                }
             } catch(e) { console.error("Sync error:", e); }
             finally { if(manual && syncIcon) setTimeout(() => syncIcon.classList.remove('animate-spin'), 400); }
         }
 
-        async function renderDashboard(keys, usageMap) {
-            const list = document.getElementById('keys-list');
+        function renderKeyCardsGrid(containerId, keys, usageMap) {
+            const list = document.getElementById(containerId);
+            if (!list) return;
             list.innerHTML = '';
             if (keys.length === 0) {
                 list.innerHTML = `<div class="col-span-full text-center py-12 bg-white rounded-2xl border border-dashed border-slate-300 text-slate-400 text-sm">No VPN keys found matching your filter.</div>`;
                 return;
             }
 
-            keys.sort((a,b) => parseInt(a.id) - parseInt(b.id));
-            const today = new Date().toISOString().split('T')[0];
+            const sortedKeys = [...keys].sort((a,b) => parseInt(a.id) - parseInt(b.id));
 
-            for (const key of keys) {
+            for (const key of sortedKeys) {
                 const serverUrl = key._serverUrl; 
-                const compositeId = `${serverUrl}::${key.id}`;
-                const rawLimit = key.dataLimit ? key.dataLimit.bytes : 0; 
-                const rawUsage = usageMap[compositeId] || 0;
-                
-                let offset = globalOffsets[key.id] || 0;
-                if(rawUsage < offset) offset = 0;
-                
-                const displayUsed = Math.max(0, rawUsage - offset);
-                let displayLimit = rawLimit > 0 ? Math.max(0, rawLimit - offset) : 0;
-                
-                let fullName = key.name || 'No Name';
-                let cleanDisplayName = fullName.split('|')[0].replace(/\[ID:\d+\]/g, '').trim();
-                let rawNameForEdit = fullName.split('|')[0].trim();
-                let expireDate = null;
-                if (fullName.includes('|')) {
-                    const parts = fullName.split('|');
-                    const potentialDate = parts[parts.length - 1].trim();
-                    if (/^\d{4}-\d{2}-\d{2}$/.test(potentialDate)) expireDate = potentialDate;
-                }
-
-                const isBlocked = (rawLimit > 0 && rawLimit <= 5000) || fullName.startsWith("🔴");
-                const isExpired = expireDate && expireDate < today;
-                const isDataExhausted = (rawLimit > 5000 && rawUsage >= rawLimit);
+                const st = analyzeKeyState(key, usageMap);
                 
                 let statusBadge, cardClass, progressBarColor, percentage = 0, switchState = true;
-                if (isBlocked) {
-                    switchState = false; percentage = 100; progressBarColor = 'bg-slate-300';
+                if (st.isEnd) {
+                    switchState = !st.isBlocked;
+                    percentage = 100;
+                    progressBarColor = 'bg-slate-300';
                     cardClass = 'border-slate-200/80 bg-slate-50/80 opacity-85';
-                    statusBadge = isExpired
-                        ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-700">Expired</span>`
-                        : (isDataExhausted
-                            ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-red-100 text-red-700">Data Full</span>`
-                            : `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-200 text-slate-600">Disabled</span>`);
+                    statusBadge = st.isExpired
+                        ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-700">Expired (End)</span>`
+                        : (st.isDataExhausted
+                            ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-red-100 text-red-700">Data Full (End)</span>`
+                            : `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-200 text-slate-600">Disabled (End)</span>`);
                 } else {
                     cardClass = 'border-slate-200/80 bg-white';
-                    percentage = displayLimit > 0 ? Math.min((displayUsed / displayLimit) * 100, 100) : 8;
-                    progressBarColor = percentage > 90 ? 'bg-amber-500' : (displayLimit > 0 ? 'bg-indigo-600' : 'bg-emerald-500');
-                    statusBadge = `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-600">Active</span>`;
+                    percentage = st.displayLimit > 0 ? Math.min((st.displayUsed / st.displayLimit) * 100, 100) : 8;
+                    progressBarColor = percentage > 90 ? 'bg-amber-500' : (st.displayLimit > 0 ? 'bg-indigo-600' : 'bg-emerald-500');
+                    statusBadge = st.isOnline
+                        ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-cyan-50 text-cyan-700 inline-flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-cyan-500 animate-pulse"></span>Online</span>`
+                        : `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-600">Active</span>`;
                 }
 
                 let finalAccessUrl = formatAccessUrl(key.accessUrl); 
-                if(cleanDisplayName) finalAccessUrl = `${finalAccessUrl.split('#')[0]}#${encodeURIComponent(cleanDisplayName)}`;
+                if(st.cleanDisplayName) finalAccessUrl = `${finalAccessUrl.split('#')[0]}#${encodeURIComponent(st.cleanDisplayName)}`;
                 const hiddifySubUrl = key._subUrl || `${window.location.origin}/sub/${key._srvIndex || 0}/${key.id}`;
-                const limitText = displayLimit > 0 ? formatBytes(displayLimit) : 'Unlimited';
+                const limitText = st.displayLimit > 0 ? formatBytes(st.displayLimit) : 'Unlimited';
                 const serverUrlEnc = encodeURIComponent(serverUrl);
 
                 const card = document.createElement('div');
@@ -1059,24 +1395,24 @@ cat << 'EOF' > /var/www/html/index.html
                     <div>
                         <div class="flex justify-between items-start gap-3 mb-4">
                             <div class="flex items-center min-w-0">
-                                <div class="w-11 h-11 rounded-xl shrink-0 ${isBlocked ? 'bg-slate-200 text-slate-500' : 'bg-indigo-50 text-indigo-600'} font-bold flex items-center justify-center mr-3.5 text-sm">${key.id}</div>
+                                <div class="w-11 h-11 rounded-xl shrink-0 ${st.isEnd ? 'bg-slate-200 text-slate-500' : 'bg-indigo-50 text-indigo-600'} font-bold flex items-center justify-center mr-3.5 text-sm">${key.id}</div>
                                 <div class="min-w-0">
-                                    <h4 class="font-bold text-slate-900 text-base leading-snug truncate" title="${fullName}">${cleanDisplayName}</h4>
+                                    <h4 class="font-bold text-slate-900 text-base leading-snug truncate" title="${st.fullName}">${st.cleanDisplayName}</h4>
                                     <div class="flex flex-wrap items-center gap-2 mt-1">
                                         ${statusBadge}
-                                        <span class="text-[11px] font-semibold text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded">${key._serverName}</span>
-                                        ${expireDate ? `<span class="text-[11px] text-slate-400 font-medium">${expireDate}</span>` : ''}
+                                        <span class="text-[11px] font-semibold text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded">${key._serverName}</span>
+                                        ${st.expireDate ? `<span class="text-[11px] text-slate-400 font-medium">${st.expireDate}</span>` : ''}
                                     </div>
                                 </div>
                             </div>
-                            <button onclick="toggleKey('${key.id}', ${isBlocked}, '${serverUrlEnc}')" class="relative shrink-0 w-11 h-6 rounded-full transition-colors focus:outline-none ${switchState ? 'bg-emerald-500' : 'bg-slate-300'}">
+                            <button onclick="toggleKey('${key.id}', ${st.isBlocked}, '${serverUrlEnc}')" class="relative shrink-0 w-11 h-6 rounded-full transition-colors focus:outline-none ${switchState ? 'bg-emerald-500' : 'bg-slate-300'}">
                                 <span class="inline-block w-4 h-4 transform rounded-full bg-white shadow transition-transform mt-1 ${switchState ? 'translate-x-5' : 'translate-x-1'}"></span>
                             </button>
                         </div>
 
                         <div class="mb-4">
                             <div class="flex justify-between text-xs mb-1.5 font-bold text-slate-500">
-                                <span>${formatBytes(displayUsed)}</span>
+                                <span>${formatBytes(st.displayUsed)}</span>
                                 <span>${limitText}</span>
                             </div>
                             <div class="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
@@ -1087,7 +1423,7 @@ cat << 'EOF' > /var/www/html/index.html
 
                     <div class="flex justify-between items-center pt-3.5 border-t border-slate-100 gap-2">
                         <div class="flex space-x-1 shrink-0">
-                            <button onclick="editKey('${key.id}', '${rawNameForEdit.replace(/'/g, "\\'")}', '${expireDate || ''}', ${displayLimit}, '${serverUrlEnc}')" class="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl transition" title="Edit / Top-up"><i data-lucide="sliders-horizontal" class="w-4 h-4"></i></button>
+                            <button onclick="editKey('${key.id}', '${st.rawNameForEdit.replace(/'/g, "\\'")}', '${st.expireDate || ''}', ${st.displayLimit}, '${serverUrlEnc}')" class="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl transition" title="Edit / Top-up"><i data-lucide="sliders-horizontal" class="w-4 h-4"></i></button>
                             <button onclick="deleteKey('${key.id}', '${serverUrlEnc}')" class="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition" title="Delete Key"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
                         </div>
                         <div class="flex items-center gap-1.5">
