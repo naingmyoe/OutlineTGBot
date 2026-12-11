@@ -5,7 +5,7 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Full Backend Installer (IPv4 Only + Anti-409/401 + Dual Key) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Full Backend Installer (Outline + Hiddify Dual Key + Auth + Reseller) ===${NC}"
 
 if [ "$EUID" -ne 0 ]; then
   echo -e "${RED}Please run as root${NC}"
@@ -13,28 +13,15 @@ if [ "$EUID" -ne 0 ]; then
 fi
 
 mkdir -p /root/vpn-shop
+SERVER_PUBLIC_IP=$(curl -s ifconfig.me)
 
-# 1. Force IPv4 Public IP Detection only
-SERVER_PUBLIC_IP=$(curl -4 -s --max-time 10 https://api.ipify.org || curl -4 -s --max-time 10 ifconfig.me)
-echo -e "${YELLOW}Detected IPv4 Address: ${SERVER_PUBLIC_IP}${NC}"
-
-# 2. Kill ALL duplicate/zombie node & pm2 processes to fix 409 Conflict permanently
-echo -e "${YELLOW}Cleaning up old bot processes to prevent 409 Conflict...${NC}"
 if command -v pm2 &> /dev/null; then
-    pm2 stop all 2>/dev/null
-    pm2 delete all 2>/dev/null
+    pm2 stop vpn-shop 2>/dev/null
+    pm2 delete vpn-shop 2>/dev/null
 fi
-pkill -9 -f "bot.js" 2>/dev/null
-sleep 2
 
 echo -e "${YELLOW}Writing /root/vpn-shop/bot.js...${NC}"
 cat << 'EOF' > /root/vpn-shop/bot.js
-// Force Node.js to strictly use IPv4 over IPv6
-const dns = require('dns');
-if (dns.setDefaultResultOrder) {
-    dns.setDefaultResultOrder('ipv4first');
-}
-
 const express = require('express');
 const cors = require('cors');
 const bodyParser = require('body-parser');
@@ -58,8 +45,6 @@ const OFFSET_FILE = 'usage_offsets.json';
 
 let config = {};
 let bot = null;
-let isStartingBot = false;
-let currentActiveToken = '';
 let claimedUsers = [];
 let blockedRegistry = {}; 
 let userStates = {};
@@ -68,15 +53,9 @@ let resellerSessions = {};
 let allUsers = []; 
 let usageOffsets = {};
 let isGuardianRunning = false;
-let guardianInterval = null;
 
-// Strictly IPv4 HTTPS Agent for Outline API & Telegram API
-const agent = new https.Agent({ rejectUnauthorized: false, family: 4 });
-const axiosClient = axios.create({ 
-    httpsAgent: agent, 
-    timeout: 10000, 
-    headers: { 'Content-Type': 'application/json' } 
-});
+const agent = new https.Agent({ rejectUnauthorized: false });
+const axiosClient = axios.create({ httpsAgent: agent, timeout: 10000, headers: { 'Content-Type': 'application/json' } });
 
 function loadConfig() {
     try { if(fs.existsSync(CONFIG_FILE)) config = JSON.parse(fs.readFileSync(CONFIG_FILE)); } catch (e) {}
@@ -334,7 +313,7 @@ app.post('/api/update-config', (req, res) => {
 app.post('/api/change-port', (req, res) => {
     const newPort = req.body.port;
     if(!newPort || isNaN(newPort)) return res.status(400).json({error: "Invalid Port"});
-    const nginxConfig = `server { listen ${newPort}; server_name _; root /var/www/html; index index.html; location /api/ { proxy_pass http://127.0.0.1:3000/api/; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection 'upgrade'; proxy_set_header Host $host; proxy_cache_bypass $http_upgrade; } location /sub/ { proxy_pass http://127.0.0.1:3000/sub/; proxy_http_version 1.1; proxy_set_header Host $host; } location / { try_files $uri $uri/ =404; } }`;
+    const nginxConfig = `server { listen ${newPort}; server_name _; root /var/www/html; index index.html; location /api/ { proxy_pass http://localhost:3000/api/; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection 'upgrade'; proxy_set_header Host $host; proxy_cache_bypass $http_upgrade; } location /sub/ { proxy_pass http://localhost:3000/sub/; proxy_http_version 1.1; proxy_set_header Host $host; } location / { try_files $uri $uri/ =404; } }`;
     try {
         fs.writeFileSync('/etc/nginx/sites-available/default', nginxConfig);
         config.panel_port = parseInt(newPort);
@@ -345,8 +324,7 @@ app.post('/api/change-port', (req, res) => {
         });
     } catch (err) { res.status(500).json({ error: "Failed to write config" }); }
 });
-
-app.listen(3000, '0.0.0.0', () => console.log('✅ Sync, Proxy & Hiddify Sub Server running on Port 3000 (IPv4)'));
+app.listen(3000, () => console.log('✅ Sync, Proxy & Hiddify Sub Server running on Port 3000'));
 
 // --- BOT HELPER FUNCTIONS ---
 function getServerKeyboard(callbackPrefix) {
@@ -437,76 +415,13 @@ async function createKeyOnServer(serverIndex, name, limitBytes) {
 
 if (config.bot_token && config.api_urls && config.api_urls.length > 0) startBot();
 
-async function startBot() {
-    if (isStartingBot) return;
-    const token = config.bot_token ? config.bot_token.trim() : '';
-    if (!token) return;
+function startBot() {
+    if(bot) { try { bot.stopPolling(); } catch(e){} }
+    if(!config.bot_token) return;
 
-    isStartingBot = true;
-    try {
-        // Properly stop previous polling instance and remove all listeners
-        if (bot) {
-            try {
-                bot.removeAllListeners();
-                await bot.stopPolling({ cancel: true });
-            } catch (e) {}
-            bot = null;
-            await new Promise(r => setTimeout(r, 1500));
-        }
-
-        // Verify token validity first (prevents 401 crash) and clear stale webhooks/updates (prevents 409 conflict & duplicate replies)
-        try {
-            const meRes = await axiosClient.get(`https://api.telegram.org/bot${token}/getMe`);
-            if (!meRes.data || !meRes.data.ok) {
-                console.error("❌ Bot Token Error (401 Unauthorized): Invalid Token in config.json");
-                isStartingBot = false;
-                return;
-            }
-            // Drop pending updates & old webhooks so old queued /start commands don't flood users
-            await axiosClient.get(`https://api.telegram.org/bot${token}/deleteWebhook?drop_pending_updates=true`);
-        } catch (err) {
-            if (err.response && err.response.status === 401) {
-                console.error("❌ 401 Unauthorized: Telegram Bot Token မှားယွင်းနေပါသည်။ Web Panel Settings တွင် ပြန်စစ်ပါ။");
-            } else {
-                console.error("⚠️ Telegram Pre-check Warning:", err.message);
-            }
-            isStartingBot = false;
-            return;
-        }
-
-        console.log("🚀 Starting Bot (IPv4 Only, Single Instance)...");
-        currentActiveToken = token;
-        bot = new TelegramBot(token, {
-            polling: {
-                interval: 1000,
-                autoStart: true,
-                params: { timeout: 10 }
-            },
-            request: {
-                agentOptions: {
-                    family: 4,
-                    keepAlive: true
-                }
-            }
-        });
-
-        // Graceful error handling for 409 / 401 without crashing or spawning duplicates
-        bot.on('polling_error', (error) => {
-            const msg = error.message || '';
-            if (msg.includes('409 Conflict')) {
-                console.warn("⚠️ 409 Conflict detected (another instance was closing). Waiting...");
-            } else if (msg.includes('401 Unauthorized')) {
-                console.error("❌ 401 Unauthorized: Stopping polling due to invalid token.");
-                try { bot.stopPolling(); } catch (e) {}
-            } else {
-                console.error("Polling Error:", msg);
-            }
-        });
-
-    } finally {
-        isStartingBot = false;
-    }
-
+    console.log("🚀 Starting Bot...");
+    bot = new TelegramBot(config.bot_token, { polling: true });
+    
     const ADMIN_IDS = config.admin_id ? config.admin_id.split(',').map(id => id.trim()) : [];
     const WELCOME_MSG = config.welcome_msg || "👋 Welcome to VPN Shop!";
     const TRIAL_ENABLED = config.trial_enabled !== false;
@@ -592,7 +507,7 @@ async function startBot() {
     bot.on('message', async (msg) => {
         const chatId = msg.chat.id;
         const text = msg.text;
-        if (!text || text.startsWith('/start')) return; 
+        if (!text) return; 
 
         if (userStates[chatId]) {
             const state = userStates[chatId];
@@ -966,8 +881,6 @@ async function startBot() {
         const userFullName = `${q.from.first_name}`.trim();
         const adminName = q.from.first_name; 
 
-        bot.answerCallbackQuery(q.id).catch(() => {});
-
         // --- TRIAL KEY CREATION (OUTPUTS BOTH OUTLINE & HIDDIFY KEYS) ---
         if (data.startsWith('trial_srv_')) {
             if (!TRIAL_ENABLED) return bot.sendMessage(chatId, "Trial Disabled.");
@@ -987,7 +900,7 @@ async function startBot() {
                 let outlineUrl = `${formatAccessUrl(createdData.accessUrl)}#${encodeURIComponent(cleanDisplayName(name))}`;
                 let subUrl = getHiddifySubUrl(createdData._serverUrl, createdData.id);
                 
-                bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
+                bot.deleteMessage(chatId, q.message.message_id);
                 const header = `🎉 <b>Free Trial Created!</b>\n\n👤 Name: ${userFullName}\n🖥️ Server: ${createdData._serverName}\n📅 Duration: ${TRIAL_DAYS} Days\n📦 Data: ${TRIAL_GB} GB\n📅 Expire: ${expireDate}`;
                 bot.sendMessage(chatId, formatDualKeyMessage(header, outlineUrl, subUrl), { parse_mode: 'HTML' }); 
             } catch (e) { bot.sendMessage(chatId, "❌ Error creating test key."); }
@@ -996,13 +909,13 @@ async function startBot() {
 
         if (data.startsWith('resell_buy_')) {
             const rUser = resellerSessions[chatId];
-            if (!rUser) return bot.sendMessage(chatId, "⚠️ Session Expired. Login again.");
+            if (!rUser) return bot.answerCallbackQuery(q.id, { text: "Session Expired. Login again.", show_alert: true });
             const planIdx = parseInt(data.split('_')[2]);
             const plansToUse = (config.reseller_plans && config.reseller_plans.length > 0) ? config.reseller_plans : config.plans;
             const p = plansToUse[planIdx];
             const reseller = resellers.find(r => r.username === rUser);
             if(parseInt(reseller.balance) < parseInt(p.price)) {
-                return bot.sendMessage(chatId, `⚠️ Insufficient Balance! Need: ${p.price} Ks`);
+                return bot.answerCallbackQuery(q.id, { text: `⚠️ Insufficient Balance!\nNeed: ${p.price} Ks`, show_alert: true });
             }
             userStates[chatId] = { status: 'RESELLER_SELECT_SERVER', plan: p, reseller: rUser };
             bot.sendMessage(chatId, "🖥️ **Select Server:**", {
@@ -1022,7 +935,7 @@ async function startBot() {
             userStates[chatId].serverIndex = serverIndex;
             userStates[chatId].status = 'RESELLER_ENTER_NAME';
             const p = userStates[chatId].plan;
-            bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
+            bot.deleteMessage(chatId, q.message.message_id);
             bot.sendMessage(chatId, `👤 **Enter Customer Name:**\n(Plan: ${p.days} Days / ${p.gb} GB)`, { parse_mode: 'Markdown', reply_markup: { force_reply: true } });
             return;
         }
@@ -1056,7 +969,7 @@ async function startBot() {
                 targetServerIndex: serverIdx,
                 targetServerName: sName
             }; 
-            bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
+            bot.deleteMessage(chatId, q.message.message_id);
             bot.sendMessage(chatId, `✅ **Plan:** ${p.days} Days (${p.gb}GB)\n🖥️ **Server:** ${sName}\n💰 **Price:** ${p.price} Ks\n\n💸 **Payments:**\n${payTxt}\n⚠️ ငွေလွှဲပြီးပါက ပြေစာ (Screenshot) ပို့ပေးပါ။`, {parse_mode: 'Markdown'}); 
             return;
         }
@@ -1191,6 +1104,7 @@ async function startBot() {
             }
 
             if (data === 'admin_db') {
+                bot.answerCallbackQuery(q.id, { text: "Calculating Stats..." });
                 const servers = getServers();
                 let totalKeys = 0; let totalBytes = 0;
                 try {
@@ -1335,7 +1249,7 @@ async function startBot() {
                     await axiosClient.put(`${serverUrl}/access-keys/${keyId}/name`, { name: `${cleanName} | ${newDate}` });
                     await axiosClient.put(`${serverUrl}/access-keys/${keyId}/data-limit`, { limit: { bytes: finalLimitBytes } });
                     
-                    bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
+                    bot.deleteMessage(chatId, q.message.message_id);
                     bot.sendMessage(chatId, `✅ **Admin Renew Success!**\n\n👤 User: ${cleanName}\n📅 New Expire: ${newDate}\n📦 Data: ${p.gb} GB (Reset & TopUp)`, { parse_mode: 'Markdown' });
                 } catch(e) { bot.sendMessage(chatId, "❌ Error extending key."); }
             }
@@ -1345,7 +1259,7 @@ async function startBot() {
                     if(result) {
                         await axiosClient.delete(`${result.serverUrl}/access-keys/${result.key.id}`); 
                         bot.sendMessage(chatId, "✅ User Deleted."); 
-                        bot.deleteMessage(chatId, q.message.message_id).catch(() => {}); 
+                        bot.deleteMessage(chatId, q.message.message_id); 
                     } else { bot.sendMessage(chatId, "Key not found"); }
                 } catch(e){}
             } 
@@ -1353,9 +1267,9 @@ async function startBot() {
             // --- ADMIN APPROVE ORDER (OUTPUTS BOTH OUTLINE & HIDDIFY KEYS) ---
             if (data.startsWith('approve_')) { 
                 const buyerId = data.split('_')[1]; 
-                if (!userStates[buyerId]) return bot.sendMessage(chatId, "⚠️ Already processed!");
+                if (!userStates[buyerId]) return bot.answerCallbackQuery(q.id, { text: "⚠️ Processed!", show_alert: true });
                 const { plan, name, username, targetServerIndex } = userStates[buyerId]; 
-                bot.editMessageCaption(`✅ Approved by ${adminName}`, { chat_id: chatId, message_id: q.message.message_id }).catch(() => {}); 
+                bot.editMessageCaption(`✅ Approved by ${adminName}`, { chat_id: chatId, message_id: q.message.message_id }); 
                 ADMIN_IDS.forEach(aid => { if (String(aid) !== String(chatId)) bot.sendMessage(aid, `🔔 **ORDER APPROVED**\n\n👤 Customer: ${name}\n📦 Plan: ${plan.days}D / ${plan.gb}GB\n👮‍♂️ Action: **${adminName}**`, { parse_mode: 'Markdown' }); });
                 try { 
                     const expireDate = getMyanmarDate(plan.days); 
@@ -1373,10 +1287,10 @@ async function startBot() {
             } 
             if (data.startsWith('reject_')) { 
                 const buyerId = data.split('_')[1]; 
-                if (!userStates[buyerId]) return bot.sendMessage(chatId, "⚠️ Already processed!");
+                if (!userStates[buyerId]) return bot.answerCallbackQuery(q.id, { text: "⚠️ Processed!", show_alert: true });
                 const { name, plan } = userStates[buyerId];
                 bot.sendMessage(buyerId, "❌ Your order was rejected."); 
-                bot.editMessageCaption(`❌ Rejected by ${adminName}`, { chat_id: chatId, message_id: q.message.message_id }).catch(() => {}); 
+                bot.editMessageCaption(`❌ Rejected by ${adminName}`, { chat_id: chatId, message_id: q.message.message_id }); 
                 ADMIN_IDS.forEach(aid => { if (String(aid) !== String(chatId)) bot.sendMessage(aid, `🚫 **ORDER REJECTED**\n\n👤 Customer: ${name}\n📦 Plan: ${plan.days} Days\n👮‍♂️ Action: **${adminName}**`, { parse_mode: 'Markdown' }); });
                 delete userStates[buyerId];
             } 
@@ -1385,7 +1299,7 @@ async function startBot() {
         // --- RESELLER ACTIONS ---
         if (data.startsWith('rchk_')) {
             const rUser = resellerSessions[chatId];
-            if (!rUser) return bot.sendMessage(chatId, "⚠️ Session Expired.");
+            if (!rUser) return bot.answerCallbackQuery(q.id, { text: "Session Expired.", show_alert: true });
             const parts = data.split('_');
             const srvIdx = parseInt(parts[1]); const keyId = parts[2];
             const servers = getServers(); const targetServer = servers[srvIdx];
@@ -1424,7 +1338,7 @@ async function startBot() {
 
         if (data.startsWith('rdel_')) {
             const rUser = resellerSessions[chatId];
-            if (!rUser) return bot.sendMessage(chatId, "⚠️ Session Expired.");
+            if (!rUser) return bot.answerCallbackQuery(q.id, { text: "Session Expired.", show_alert: true });
             const parts = data.split('_');
             const srvIdx = parseInt(parts[1]); const keyId = parts[2];
             const servers = getServers(); const targetServer = servers[srvIdx];
@@ -1433,7 +1347,7 @@ async function startBot() {
                 const key = kRes.data.accessKeys.find(k => String(k.id) === String(keyId));
                 if (key && key.name.includes(`(R-${rUser})`)) {
                      await axiosClient.delete(`${targetServer.url}/access-keys/${keyId}`); 
-                     bot.deleteMessage(chatId, q.message.message_id).catch(() => {}); 
+                     bot.deleteMessage(chatId, q.message.message_id); 
                      bot.sendMessage(chatId, "✅ User Deleted."); 
                 } else {
                      bot.sendMessage(chatId, "❌ Delete Failed: Key not found or Access Denied.");
@@ -1443,7 +1357,7 @@ async function startBot() {
 
         if (data.startsWith('rext_')) {
             const rUser = resellerSessions[chatId];
-            if (!rUser) return bot.sendMessage(chatId, "⚠️ Session Expired.");
+            if (!rUser) return bot.answerCallbackQuery(q.id, { text: "Session Expired.", show_alert: true });
             const parts = data.split('_');
             const srvIdx = parts[1]; const keyId = parts[2];
             const plansToUse = (config.reseller_plans && config.reseller_plans.length > 0) ? config.reseller_plans : config.plans;
@@ -1453,14 +1367,14 @@ async function startBot() {
 
         if (data.startsWith('rxp_')) {
             const rUser = resellerSessions[chatId];
-            if (!rUser) return bot.sendMessage(chatId, "⚠️ Session Expired.");
+            if (!rUser) return bot.answerCallbackQuery(q.id, { text: "Session Expired.", show_alert: true });
             const parts = data.split('_'); 
             const srvIdx = parseInt(parts[1]); const keyId = parts[2]; const planIdx = parseInt(parts[3]);
             const servers = getServers(); const targetServer = servers[srvIdx];
             const plansToUse = (config.reseller_plans && config.reseller_plans.length > 0) ? config.reseller_plans : config.plans;
             const p = plansToUse[planIdx];
             const resellerIdx = resellers.findIndex(r => r.username === rUser);
-            if(resellers[resellerIdx].balance < parseInt(p.price)) return bot.sendMessage(chatId, "⚠️ Insufficient Balance!");
+            if(resellers[resellerIdx].balance < parseInt(p.price)) return bot.answerCallbackQuery(q.id, { text: "⚠️ Insufficient Balance!", show_alert: true });
             try {
                 const [kRes, mRes] = await Promise.all([
                     axiosClient.get(`${targetServer.url}/access-keys`),
@@ -1484,7 +1398,7 @@ async function startBot() {
                 await axiosClient.put(`${targetServer.url}/access-keys/${keyId}/name`, { name: `${cleanName} | ${newDate}` });
                 await axiosClient.put(`${targetServer.url}/access-keys/${keyId}/data-limit`, { limit: { bytes: finalLimitBytes } });
                 
-                bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
+                bot.deleteMessage(chatId, q.message.message_id);
                 bot.sendMessage(chatId, `✅ **Extension Successful!**\n\n👤 User: ${cleanName}\n📅 New Expire: ${newDate}\n📦 Data: ${p.gb} GB (Reset & TopUp)`, { parse_mode: 'Markdown' });
             } catch(e) { bot.sendMessage(chatId, "❌ Error extending key."); }
         }
@@ -1568,8 +1482,7 @@ async function startBot() {
         } catch (e) {} 
         finally { isGuardianRunning = false; }
     }
-    if (guardianInterval) clearInterval(guardianInterval);
-    guardianInterval = setInterval(runGuardian, 20000); 
+    setInterval(runGuardian, 20000); 
 }
 EOF
 
@@ -1577,4 +1490,4 @@ cd /root/vpn-shop
 SERVER_IP="$SERVER_PUBLIC_IP" pm2 start bot.js --name "vpn-shop" --update-env
 pm2 save
 
-echo -e "${GREEN}=== STEP 1 COMPLETE (IPv4 Only + Anti-409/401 Active) ===${NC}"
+echo -e "${GREEN}=== STEP 1 COMPLETE (Backend & Hiddify Sub Server Running) ===${NC}"
