@@ -22,7 +22,7 @@ if [ -f "/root/vpn-shop/bot.js" ]; then
     echo -e "${YELLOW}Backup created: $BACKUP_FILE${NC}"
 fi
 
-# Stop and clean all existing PM2 instances to prevent duplicate polling
+# Stop and clean existing PM2 instances to prevent duplicate polling
 if command -v pm2 &> /dev/null; then
     pm2 stop vpn-shop 2>/dev/null
     pm2 delete vpn-shop 2>/dev/null
@@ -511,7 +511,7 @@ function getResellerMenu(username, balance) {
     ];
 }
 
-// --- SINGLE GUARDIAN LOOP (RUNS INDEPENDENTLY OF BOT RESTARTS) ---
+// --- SINGLE GUARDIAN LOOP ---
 async function runGuardian() { 
     if (!bot || isGuardianRunning) return;
     isGuardianRunning = true;
@@ -608,24 +608,31 @@ async function startBot() {
             return;
         }
 
-        console.log("🚀 Initializing Telegram Bot (Polling Mode)...");
+        const ALLOWED_UPDATES = [
+            "message",
+            "edited_message",
+            "callback_query",
+            "inline_query"
+        ];
+
+        console.log("🚀 Initializing Telegram Bot (Polling Mode with allowed_updates)...");
         const instance = new TelegramBot(token, {
             polling: {
                 autoStart: false,
                 params: {
-                    timeout: 10
+                    timeout: 10,
+                    allowed_updates: ALLOWED_UPDATES
                 }
             }
         });
 
-        // Handle Polling Errors explicitly (401 Unauthorized vs 409 Conflict)
         instance.on('polling_error', (err) => {
             const statusCode = err?.response?.statusCode || '';
             const errMsg = err?.message || String(err);
             console.error(`❌ [Telegram Polling Error] Code: ${statusCode || 'N/A'} | Message: ${errMsg}`);
 
             if (errMsg.includes('401') || statusCode === 401) {
-                console.error("🚫 [401 Unauthorized] Bot Token is invalid or revoked! Stopping polling to prevent loop.");
+                console.error("🚫 [401 Unauthorized] Bot Token is invalid or revoked! Stopping polling.");
                 instance.stopPolling().catch(() => {});
             } else if (errMsg.includes('409') || statusCode === 409) {
                 console.error("⚠️ [409 Conflict] Another bot instance or webhook is using this token simultaneously!");
@@ -636,7 +643,6 @@ async function startBot() {
             console.error("❌ [Telegram General Error]:", err.message || err);
         });
 
-        // Verify token and clear any leftover webhook from old token usage before starting polling
         const me = await instance.getMe();
         await instance.deleteWebHook({ drop_pending_updates: false });
         await instance.startPolling();
@@ -1051,6 +1057,7 @@ function registerBotHandlers(botInstance) {
     });
 
     botInstance.on('callback_query', async (q) => {
+        console.log("📥 [Callback Received]:", q?.data, "from:", q?.from?.id);
         if (!q || !q.message || !q.data) {
             if (q && q.id) await botInstance.answerCallbackQuery(q.id).catch(() => {});
             return;
