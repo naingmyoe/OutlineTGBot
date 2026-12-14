@@ -215,6 +215,23 @@ cat << 'EOF' > /var/www/html/index.html
 
             <main class="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">
 
+                <!-- SESSION EXPIRED / CONFIG LOAD ERROR BANNER -->
+                <div id="session-warning-banner" class="hidden mb-6 bg-red-50 border border-red-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-xs">
+                    <div class="flex items-start gap-3">
+                        <div class="p-2 bg-red-100 text-red-600 rounded-xl shrink-0 mt-0.5">
+                            <i data-lucide="alert-triangle" class="w-5 h-5"></i>
+                        </div>
+                        <div>
+                            <h4 class="text-sm font-bold text-red-900">Could not load config from VPS (Session ပြတ်တောက်နေပါသည်)</h4>
+                            <p class="text-xs text-red-700 mt-1">Login session သက်တမ်းကုန်သွားပါသည် (သို့မဟုတ် HTTP/HTTPS ပြောင်းသွားပါသည်)။ <b>Logout လုပ်ပြီး Login ပြန်ဝင်ပေးပါ။</b></p>
+                        </div>
+                    </div>
+                    <button onclick="disconnect()" class="w-full sm:w-auto shrink-0 px-4 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center justify-center gap-1.5">
+                        <i data-lucide="log-out" class="w-4 h-4"></i>
+                        <span>Logout လုပ်ပြီး Login ပြန်ဝင်မည်</span>
+                    </button>
+                </div>
+
                 <!-- VIEW 1: DASHBOARD -->
                 <div id="view-dashboard" class="view-section space-y-6">
                     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
@@ -561,6 +578,7 @@ cat << 'EOF' > /var/www/html/index.html
                         <input type="checkbox" id="topup-mode" class="w-5 h-5 text-indigo-600 rounded focus:ring-indigo-500 border-gray-300">
                         <span class="ml-3 block text-sm font-bold text-indigo-900">Reset Usage & Top Up (VPS Sync)</span>
                     </label>
+                    <p class="text-[11px] text-slate-500 mt-1.5 ml-1">* GB မပေါင်းဘဲ ရက်သီးသန့်ပဲ တိုးလိုပါက အမှန်ခြစ် မခြစ်ဘဲ Expiry Date ကိုသာ ပြောင်းပြီး Save နှိပ်ပါ</p>
                 </div>
 
                 <div class="grid grid-cols-2 gap-4">
@@ -597,7 +615,7 @@ cat << 'EOF' > /var/www/html/index.html
     </div>
 
     <script>
-        const nodeApi = `${window.location.protocol}//${window.location.hostname}:3000/api`;
+        const nodeApi = '/api';
         let serverList = []; 
         let globalAllKeys = []; 
         let globalUsageMap = {};
@@ -616,12 +634,23 @@ cat << 'EOF' > /var/www/html/index.html
             plans:     { title: 'Shop, Plans & Payments', subtitle: 'Set customer VPN packages, payment wallets, and free trial rules', isSettings: true }
         };
 
+        function showSessionWarning(customMsg = "Could not load config from VPS — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ") {
+            const banner = document.getElementById('session-warning-banner');
+            if (banner) banner.classList.remove('hidden');
+            showToast("Session Error", customMsg, "error");
+            lucide.createIcons();
+        }
+
         async function callOutlineProxy(serverUrl, endpoint, method = 'GET', data = null) {
             const res = await fetch(`${nodeApi}/outline-proxy`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ serverUrl, endpoint, method, data })
             });
+            if (res.status === 401) {
+                showSessionWarning("Session သက်တမ်းကုန်သွားပါသည် — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
+                throw new Error('Unauthorized. Please logout and login again.');
+            }
             if (!res.ok) {
                 const err = await res.json().catch(() => ({}));
                 throw new Error(err.error || 'Proxy request failed');
@@ -633,6 +662,14 @@ cat << 'EOF' > /var/www/html/index.html
             lucide.createIcons();
             try {
                 const res = await fetch(`${nodeApi}/auth-status`);
+                if (!res.ok) {
+                    if (res.status === 401) {
+                        sessionStorage.removeItem('panel_logged_in');
+                        showAuthForm('form-user-login', 'Session expired — Please login again');
+                        return;
+                    }
+                    throw new Error('Backend error');
+                }
                 const status = await res.json();
                 if (status.hasAccount) {
                     if (sessionStorage.getItem('panel_logged_in') === 'true') {
@@ -645,7 +682,7 @@ cat << 'EOF' > /var/www/html/index.html
                     showAuthForm('form-api-verify', 'Enter your Outline API URL to initialize panel');
                 }
             } catch (e) {
-                showAuthForm('form-api-verify', 'Cannot connect to VPS Backend (:3000)');
+                showAuthForm('form-api-verify', 'Cannot connect to VPS Backend (/api)');
             }
         });
 
@@ -813,7 +850,7 @@ cat << 'EOF' > /var/www/html/index.html
             iconDiv.className = `mr-3 ${color}`;
             lucide.createIcons();
             toast.classList.remove('translate-y-28');
-            setTimeout(() => toast.classList.add('translate-y-28'), 3500);
+            setTimeout(() => toast.classList.add('translate-y-28'), 4500);
         }
 
         function formatAccessUrl(url) {
@@ -838,16 +875,23 @@ cat << 'EOF' > /var/www/html/index.html
         async function fetchServerConfig() {
             try {
                 const res = await fetch(`${nodeApi}/config`);
+                if (res.status === 401) {
+                    showSessionWarning("Session သက်တမ်းကုန်သွားပါသည် — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
+                    return false;
+                }
                 if(!res.ok) throw new Error("Failed");
                 const config = await res.json();
                 
+                const banner = document.getElementById('session-warning-banner');
+                if (banner) banner.classList.add('hidden');
+
                 if (config.panel_user) document.getElementById('sec-new-user').value = config.panel_user;
                 document.getElementById('conf-shop-title').value = config.shop_title || 'UK OUTLINE VPN';
                 document.getElementById('conf-sub-domain').value = config.sub_domain || '';
 
                 try {
                     const offRes = await fetch(`${nodeApi}/offsets`);
-                    globalOffsets = await offRes.json();
+                    if (offRes.ok) globalOffsets = await offRes.json();
                 } catch(e) {}
 
                 let rawUrls = config.api_urls || [];
@@ -894,7 +938,7 @@ cat << 'EOF' > /var/www/html/index.html
                 document.getElementById('server-count-badge').innerText = `${serverList.length} Servers`;
                 return true;
             } catch(e) { 
-                showToast("Error", "Could not load config from VPS", "error"); 
+                showSessionWarning("Could not load config from VPS — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
                 return false;
             }
         }
@@ -951,6 +995,10 @@ cat << 'EOF' > /var/www/html/index.html
                     fetch(`${nodeApi}/offsets`),
                     fetch(`${nodeApi}/servers-status`)
                 ]);
+                if (offRes.status === 401 || statusRes.status === 401) {
+                    showSessionWarning("Session သက်တမ်းကုန်သွားပါသည် — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
+                    return;
+                }
                 globalOffsets = await offRes.json();
                 const results = await statusRes.json();
 
@@ -1269,6 +1317,10 @@ cat << 'EOF' > /var/www/html/index.html
 
             try {
                 const res = await fetch(`${nodeApi}/update-config`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                if (res.status === 401) {
+                    showSessionWarning("Session သက်တမ်းကုန်သွားပါသည် — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
+                    btn.innerHTML = originalHTML; btn.disabled = false; return;
+                }
                 if(res.ok) { 
                     showToast("Saved & Synced", "Settings updated on VPS"); 
                     if(newPort && newPort != currentPort) {
@@ -1281,7 +1333,7 @@ cat << 'EOF' > /var/www/html/index.html
                     } 
                 } else { throw new Error("API Error"); }
             } catch (error) { 
-                showToast("Error", "Could not connect to VPS Backend", "error"); 
+                showSessionWarning("Could not load config from VPS — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
                 btn.innerHTML = originalHTML; btn.disabled = false;
             }
         }
