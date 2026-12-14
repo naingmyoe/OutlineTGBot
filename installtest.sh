@@ -422,6 +422,53 @@ app.post('/api/outline-proxy', requirePanelAuth, async (req, res) => {
     }
 });
 
+// --- KEY ACTIVITY TRACKER (Online / Offline / Last Online) ---
+const ACTIVITY_FILE = path.join(__dirname, 'key_activity.json');
+const ONLINE_WINDOW_MS = 2 * 60 * 1000; // traffic seen within 2 min = Online
+let keyActivity = {};
+let lastUsageSnapshot = {};
+try { if (fs.existsSync(ACTIVITY_FILE)) keyActivity = JSON.parse(fs.readFileSync(ACTIVITY_FILE, 'utf8')); } catch (e) {}
+function saveActivity() {
+    try { fs.writeFileSync(ACTIVITY_FILE, JSON.stringify(keyActivity)); } catch (e) {}
+}
+function updateActivity(srvUrl, metrics, expKeys) {
+    const now = Date.now();
+    let changed = false;
+    for (const [kid, bytes] of Object.entries(metrics || {})) {
+        const ck = `${srvUrl}::${kid}`;
+        const prev = lastUsageSnapshot[ck];
+        if (prev !== undefined && bytes > prev) { keyActivity[ck] = now; changed = true; }
+        lastUsageSnapshot[ck] = bytes;
+    }
+    // Optional: newer Outline servers report lastTrafficSeen (seeds history after restart)
+    (expKeys || []).forEach(k => {
+        let t = k && k.connection && k.connection.lastTrafficSeen;
+        if (!t) return;
+        t = t < 1e12 ? t * 1000 : t;
+        const ck = `${srvUrl}::${k.accessKeyId}`;
+        if (!keyActivity[ck] || t > keyActivity[ck]) { keyActivity[ck] = t; changed = true; }
+    });
+    if (changed) saveActivity();
+}
+async function fetchExpMetrics(srvUrl) {
+    try {
+        const r = await axiosClient.get(`${srvUrl}/experimental/server/metrics?since=24h`, { timeout: 5000 });
+        return r.data.accessKeys || [];
+    } catch (e) { return []; }
+}
+async function pollActivity() {
+    loadConfig();
+    for (const srv of getServers()) {
+        try {
+            const mRes = await axiosClient.get(`${srv.url}/metrics/transfer`);
+            const exp = await fetchExpMetrics(srv.url);
+            updateActivity(srv.url, mRes.data.bytesTransferredByUserId || {}, exp);
+        } catch (e) {}
+    }
+}
+setInterval(pollActivity, 15000);
+setTimeout(pollActivity, 3000);
+
 app.get('/api/servers-status', requirePanelAuth, async (req, res) => {
     loadConfig();
     const servers = getServers();
@@ -431,10 +478,17 @@ app.get('/api/servers-status', requirePanelAuth, async (req, res) => {
                 axiosClient.get(`${srv.url}/access-keys`),
                 axiosClient.get(`${srv.url}/metrics/transfer`)
             ]);
-            const keysWithSub = (kRes.data.accessKeys || []).map(k => ({
-                ...k,
-                _subUrl: getHiddifySubUrl(srv.url, k.id)
-            }));
+            updateActivity(srv.url, mRes.data.bytesTransferredByUserId || {}, []);
+            const nowTs = Date.now();
+            const keysWithSub = (kRes.data.accessKeys || []).map(k => {
+                const ls = keyActivity[`${srv.url}::${k.id}`] || 0;
+                return {
+                    ...k,
+                    _subUrl: getHiddifySubUrl(srv.url, k.id),
+                    _lastSeen: ls,
+                    _online: ls > 0 && (nowTs - ls) <= ONLINE_WINDOW_MS
+                };
+            });
             return {
                 index: idx,
                 name: srv.name,
