@@ -564,14 +564,19 @@ app.get('/api/config', requirePanelAuth, (req, res) => {
     res.json({ ...config, resellers, server_ip: process.env.SERVER_IP || '' });
 });
 
+function botStartSignature(c) {
+    return JSON.stringify([c.bot_token, c.admin_id, c.welcome_msg, c.trial_enabled, c.trial_days, c.trial_gb, c.buttons]);
+}
 app.post('/api/update-config', requirePanelAuth, (req, res) => {
     try {
         const { resellers: newResellers, ...newConfig } = req.body;
+        const sigBefore = botStartSignature(config);
         config = { ...config, ...newConfig };
+        const needBotRestart = (sigBefore !== botStartSignature(config)) || !bot;
         fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
         if (newResellers) { resellers = newResellers; saveResellers(); }
         res.json({ success: true, config: config });
-        setTimeout(() => { loadConfig(); startBot(); }, 1000);
+        setTimeout(() => { loadConfig(); if (needBotRestart) startBot(); }, 1000);
     } catch (error) { res.status(500).json({ success: false }); }
 });
 
@@ -719,11 +724,17 @@ async function startBot() {
             guardianInterval = null;
         }
         if (bot) {
-            try {
-                bot.removeAllListeners();
-                await bot.stopPolling({ cancel: true });
-            } catch (e) {}
+            const oldBot = bot;
             bot = null;
+            try {
+                oldBot.removeAllListeners();
+                // keep silent no-op handlers so a dying old instance never spams the error log
+                oldBot.on('polling_error', () => {});
+                oldBot.on('error', () => {});
+                await oldBot.stopPolling({ cancel: true });
+            } catch (e) {}
+            // give Telegram time to release the old getUpdates request (prevents 409 on restart)
+            await new Promise(r => setTimeout(r, 3500));
         }
         if (!config.bot_token) return;
 
