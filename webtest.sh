@@ -1220,13 +1220,13 @@ cat << 'EOF' > /var/www/html/admin/index.html
             const url = document.getElementById('new-server-url').value.trim();
             if(!url) return showToast("Missing", "API URL is required", "warn");
             if (editingServerIndex > -1) {
-                serverList[editingServerIndex] = { name: name || "Server", url: url };
+                serverList[editingServerIndex] = { name: name || "Server", url: url, enabled: serverList[editingServerIndex].enabled !== false };
                 editingServerIndex = -1;
                 document.getElementById('btn-add-server').innerText = "Add Server";
                 document.getElementById('btn-cancel-server').classList.add('hidden');
                 showToast("Updated", "Server updated (Click Save & Sync)");
             } else {
-                serverList.push({ name: name || "Server", url: url });
+                serverList.push({ name: name || "Server", url: url, enabled: true });
                 showToast("Added", "Server added (Click Save & Sync)");
             }
             renderServerList(); updateFilterOptions();
@@ -1254,6 +1254,13 @@ cat << 'EOF' > /var/www/html/admin/index.html
             renderServerList();
         }
 
+        function toggleServer(index) {
+            const s = serverList[index];
+            s.enabled = (s.enabled === false);
+            renderServerList();
+            showToast(s.enabled ? "Sales ON" : "Sales OFF", `${s.name || 'Server'} — Telegram ${s.enabled ? 'ဝယ်ခွင့် ဖွင့်မည်' : 'ဝယ်ခွင့် ပိတ်မည်'} (Click Save & Sync)`, s.enabled ? 'success' : 'warn');
+        }
+
         function removeServer(index) {
             serverList.splice(index, 1);
             if (editingServerIndex === index) cancelEditServer();
@@ -1269,15 +1276,22 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 return;
             }
             serverList.forEach((s, idx) => {
+                const salesOn = (s.enabled !== false);
                 const isEditing = (idx === editingServerIndex);
                 const item = document.createElement('div');
-                item.className = `flex justify-between items-center p-3 rounded-xl border text-sm transition ${isEditing ? 'bg-indigo-50/70 border-indigo-400 ring-1 ring-indigo-400' : 'bg-slate-50 border-slate-200/70 hover:border-indigo-300'}`;
+                item.className = `flex justify-between items-center p-3 rounded-xl border text-sm transition ${isEditing ? 'bg-indigo-50/70 border-indigo-400 ring-1 ring-indigo-400' : 'bg-slate-50 border-slate-200/70 hover:border-indigo-300'} ${salesOn ? '' : 'opacity-70'}`;
                 item.innerHTML = `
                     <div onclick="editServer(${idx})" class="flex items-center gap-2.5 overflow-hidden flex-1 cursor-pointer group" title="Click to edit server">
                         <span class="bg-indigo-100 text-indigo-700 px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap group-hover:bg-indigo-600 group-hover:text-white transition">${s.name || "Server"}</span>
                         <span class="font-mono text-slate-600 group-hover:text-indigo-600 underline decoration-slate-300 group-hover:decoration-indigo-400 underline-offset-2 text-xs truncate">${s.url}</span>
                     </div>
                     <div class="flex items-center gap-1 ml-2 shrink-0">
+                        <button onclick="toggleServer(${idx})" class="flex items-center gap-1.5 mr-1" title="Telegram ဝယ်ခွင့် ဖွင့်/ပိတ်">
+                            <span class="text-[10px] font-bold ${salesOn ? 'text-emerald-600' : 'text-red-500'}">${salesOn ? 'SALES ON' : 'SALES OFF'}</span>
+                            <span class="relative w-9 h-5 rounded-full transition-colors ${salesOn ? 'bg-emerald-500' : 'bg-slate-300'}">
+                                <span class="absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${salesOn ? 'translate-x-4' : 'translate-x-0.5'}"></span>
+                            </span>
+                        </button>
                         <button onclick="copyKey('${s.url.replace(/'/g, "\\'")}', 'API URL Copied')" class="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition" title="Copy API URL"><i data-lucide="copy" class="w-4 h-4"></i></button>
                         <button onclick="editServer(${idx})" class="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition" title="Edit Server"><i data-lucide="pencil" class="w-4 h-4"></i></button>
                         <button onclick="removeServer(${idx})" class="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition" title="Delete Server"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
