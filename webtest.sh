@@ -292,6 +292,13 @@ cat << 'EOF' > /var/www/html/admin/index.html
                             <select id="server-filter" onchange="applyFilter()" class="w-full sm:w-48 bg-slate-50 border border-slate-200 text-slate-700 text-sm font-medium rounded-xl focus:ring-2 focus:ring-indigo-500 p-2 outline-none">
                                 <option value="all">All Servers</option>
                             </select>
+                            <select id="status-filter" onchange="applyFilter()" class="w-full sm:w-40 bg-slate-50 border border-slate-200 text-slate-700 text-sm font-medium rounded-xl focus:ring-2 focus:ring-indigo-500 p-2 outline-none">
+                                <option value="all">All Status</option>
+                                <option value="online">🟢 Online</option>
+                                <option value="offline">⚪ Offline</option>
+                                <option value="active">Active</option>
+                                <option value="ended">End (Expired/Full/Disabled)</option>
+                            </select>
                         </div>
                     </div>
 
@@ -955,6 +962,25 @@ cat << 'EOF' > /var/www/html/admin/index.html
             if ([...select.options].some(o => o.value === currentVal)) select.value = currentVal;
         }
 
+        function timeAgo(ts) {
+            if (!ts) return 'Never';
+            const sec = Math.floor((Date.now() - ts) / 1000);
+            if (sec < 60) return 'Just now';
+            if (sec < 3600) return Math.floor(sec / 60) + ' min ago';
+            if (sec < 86400) return Math.floor(sec / 3600) + ' hr ago';
+            return Math.floor(sec / 86400) + ' day ago';
+        }
+        function isKeyEnded(k) {
+            const name = k.name || '';
+            const rawLimit = k.dataLimit ? k.dataLimit.bytes : 0;
+            const rawUsage = globalUsageMap[`${k._serverUrl}::${k.id}`] || 0;
+            const today = new Date().toISOString().split('T')[0];
+            let exp = null;
+            if (name.includes('|')) { const d = name.split('|').pop().trim(); if (/^\d{4}-\d{2}-\d{2}$/.test(d)) exp = d; }
+            const blocked = (rawLimit > 0 && rawLimit <= 5000) || name.startsWith('🔴');
+            return blocked || (exp && exp < today) || (rawLimit > 5000 && rawUsage >= rawLimit);
+        }
+
         function applyFilter() {
             const filterVal = document.getElementById('server-filter').value;
             const searchVal = (document.getElementById('key-search').value || '').toLowerCase().trim();
@@ -962,6 +988,11 @@ cat << 'EOF' > /var/www/html/admin/index.html
             let totalBytes = 0;
 
             if (filterVal !== 'all') filteredKeys = filteredKeys.filter(k => k._serverUrl === filterVal);
+            const statusVal = (document.getElementById('status-filter') || {}).value || 'all';
+            if (statusVal === 'online') filteredKeys = filteredKeys.filter(k => k._online);
+            else if (statusVal === 'offline') filteredKeys = filteredKeys.filter(k => !k._online);
+            else if (statusVal === 'active') filteredKeys = filteredKeys.filter(k => !isKeyEnded(k));
+            else if (statusVal === 'ended') filteredKeys = filteredKeys.filter(k => isKeyEnded(k));
             if (searchVal) {
                 filteredKeys = filteredKeys.filter(k => 
                     (k.name || '').toLowerCase().includes(searchVal) || String(k.id).includes(searchVal)
@@ -1113,6 +1144,9 @@ cat << 'EOF' > /var/www/html/admin/index.html
                                         ${statusBadge}
                                         <span class="text-[11px] font-semibold text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded">${key._serverName}</span>
                                         ${expireDate ? `<span class="text-[11px] text-slate-400 font-medium">${expireDate}</span>` : ''}
+                                        ${key._online
+                                            ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-green-100 text-green-700 flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></span>Online</span>`
+                                            : `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-500">Offline</span>`}
                                     </div>
                                 </div>
                             </div>
@@ -1121,6 +1155,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                             </button>
                         </div>
 
+                        <div class="text-[11px] text-slate-400 font-medium mb-2">Last online: <span class="${key._online ? 'text-green-600 font-bold' : 'text-slate-500'}">${key._online ? 'Now' : timeAgo(key._lastSeen)}</span>${key._lastSeen ? ' · ' + new Date(key._lastSeen).toLocaleString() : ''}</div>
                         <div class="mb-4">
                             <div class="flex justify-between text-xs mb-1.5 font-bold text-slate-500">
                                 <span>${formatBytes(displayUsed)}</span>
@@ -1185,13 +1220,13 @@ cat << 'EOF' > /var/www/html/admin/index.html
             const url = document.getElementById('new-server-url').value.trim();
             if(!url) return showToast("Missing", "API URL is required", "warn");
             if (editingServerIndex > -1) {
-                serverList[editingServerIndex] = { name: name || "Server", url: url };
+                serverList[editingServerIndex] = { name: name || "Server", url: url, enabled: serverList[editingServerIndex].enabled !== false };
                 editingServerIndex = -1;
                 document.getElementById('btn-add-server').innerText = "Add Server";
                 document.getElementById('btn-cancel-server').classList.add('hidden');
                 showToast("Updated", "Server updated (Click Save & Sync)");
             } else {
-                serverList.push({ name: name || "Server", url: url });
+                serverList.push({ name: name || "Server", url: url, enabled: true });
                 showToast("Added", "Server added (Click Save & Sync)");
             }
             renderServerList(); updateFilterOptions();
@@ -1219,6 +1254,13 @@ cat << 'EOF' > /var/www/html/admin/index.html
             renderServerList();
         }
 
+        function toggleServer(index) {
+            const s = serverList[index];
+            s.enabled = (s.enabled === false);
+            renderServerList();
+            showToast(s.enabled ? "Sales ON" : "Sales OFF", `${s.name || 'Server'} — Telegram ${s.enabled ? 'ဝယ်ခွင့် ဖွင့်မည်' : 'ဝယ်ခွင့် ပိတ်မည်'} (Click Save & Sync)`, s.enabled ? 'success' : 'warn');
+        }
+
         function removeServer(index) {
             serverList.splice(index, 1);
             if (editingServerIndex === index) cancelEditServer();
@@ -1234,15 +1276,22 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 return;
             }
             serverList.forEach((s, idx) => {
+                const salesOn = (s.enabled !== false);
                 const isEditing = (idx === editingServerIndex);
                 const item = document.createElement('div');
-                item.className = `flex justify-between items-center p-3 rounded-xl border text-sm transition ${isEditing ? 'bg-indigo-50/70 border-indigo-400 ring-1 ring-indigo-400' : 'bg-slate-50 border-slate-200/70 hover:border-indigo-300'}`;
+                item.className = `flex justify-between items-center p-3 rounded-xl border text-sm transition ${isEditing ? 'bg-indigo-50/70 border-indigo-400 ring-1 ring-indigo-400' : 'bg-slate-50 border-slate-200/70 hover:border-indigo-300'} ${salesOn ? '' : 'opacity-70'}`;
                 item.innerHTML = `
                     <div onclick="editServer(${idx})" class="flex items-center gap-2.5 overflow-hidden flex-1 cursor-pointer group" title="Click to edit server">
                         <span class="bg-indigo-100 text-indigo-700 px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap group-hover:bg-indigo-600 group-hover:text-white transition">${s.name || "Server"}</span>
                         <span class="font-mono text-slate-600 group-hover:text-indigo-600 underline decoration-slate-300 group-hover:decoration-indigo-400 underline-offset-2 text-xs truncate">${s.url}</span>
                     </div>
                     <div class="flex items-center gap-1 ml-2 shrink-0">
+                        <button onclick="toggleServer(${idx})" class="flex items-center gap-1.5 mr-1" title="Telegram ဝယ်ခွင့် ဖွင့်/ပိတ်">
+                            <span class="text-[10px] font-bold ${salesOn ? 'text-emerald-600' : 'text-red-500'}">${salesOn ? 'SALES ON' : 'SALES OFF'}</span>
+                            <span class="relative w-9 h-5 rounded-full transition-colors ${salesOn ? 'bg-emerald-500' : 'bg-slate-300'}">
+                                <span class="absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${salesOn ? 'translate-x-4' : 'translate-x-0.5'}"></span>
+                            </span>
+                        </button>
                         <button onclick="copyKey('${s.url.replace(/'/g, "\\'")}', 'API URL Copied')" class="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition" title="Copy API URL"><i data-lucide="copy" class="w-4 h-4"></i></button>
                         <button onclick="editServer(${idx})" class="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition" title="Edit Server"><i data-lucide="pencil" class="w-4 h-4"></i></button>
                         <button onclick="removeServer(${idx})" class="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition" title="Delete Server"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
