@@ -131,6 +131,17 @@ function getServers() {
     });
 }
 
+// --- SALES SWITCH (per server, controlled from web panel) ---
+function isServerEnabled(srv) { return !!srv && srv.enabled !== false; }
+function isAdminChat(chatId) {
+    const ids = config.admin_id ? String(config.admin_id).split(',').map(i => i.trim()) : [];
+    return ids.includes(String(chatId));
+}
+// admins can always sell/use disabled servers; normal users cannot
+function canSellOn(srv, chatId) { return !!srv && (isServerEnabled(srv) || isAdminChat(chatId)); }
+function hasSellableServer(chatId) { return getServers().some(srv => canSellOn(srv, chatId)); }
+const SALES_CLOSED_MSG = "🚫 Purchases are temporarily closed. Please try again later.\n🚫 ယခု ဝယ်ယူခွင့် ယာယီပိတ်ထားပါသည်။ ခဏနေမှ ပြန်ကြိုးစားပါ။";
+
 // --- PANEL SESSION & AUTH HELPERS ---
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -232,6 +243,18 @@ function getDisplayData(keyId, rawUsage, rawLimit) {
     return { displayUsed, displayLimit, offset };
 }
 
+// --- SUB TOKEN (hash instead of plain key id) ---
+const SUB_SECRET_FILE = path.join(__dirname, 'sub_secret.txt');
+let SUB_SECRET = '';
+try { SUB_SECRET = fs.readFileSync(SUB_SECRET_FILE, 'utf8').trim(); } catch (e) {}
+if (!SUB_SECRET) {
+    SUB_SECRET = crypto.randomBytes(32).toString('hex');
+    try { fs.writeFileSync(SUB_SECRET_FILE, SUB_SECRET, { mode: 0o600 }); } catch (e) {}
+}
+function makeSubToken(serverUrl, keyId) {
+    return crypto.createHmac('sha256', SUB_SECRET).update(`${String(serverUrl).replace(/\/$/, '')}|${keyId}`).digest('hex').slice(0, 12);
+}
+
 function getHiddifySubUrl(serverUrl, keyId) {
     const servers = getServers();
     const srvIdx = servers.findIndex(s => s.url === serverUrl);
@@ -239,14 +262,14 @@ function getHiddifySubUrl(serverUrl, keyId) {
     if (srvIdx === -1 || !host) return '';
     const proto = host.startsWith('http') ? '' : 'http://';
     const portSuffix = (config.panel_port && parseInt(config.panel_port) !== 80 && !host.includes(':')) ? `:${config.panel_port}` : '';
-    return `${proto}${host}${portSuffix}/sub/${srvIdx}/${keyId}`;
+    return `${proto}${host}${portSuffix}/sub/${srvIdx}/${makeSubToken(serverUrl, keyId)}`;
 }
 
 // --- HIDDIFY SUBSCRIPTION ENDPOINT (PUBLIC FOR VPN CLIENTS) ---
 app.get('/sub/:srvIdx/:keyId', async (req, res) => {
     loadConfig();
     const srvIdx = parseInt(req.params.srvIdx, 10);
-    const keyId = String(req.params.keyId);
+    const subToken = String(req.params.keyId);
     const servers = getServers();
     const srv = servers[srvIdx];
 
@@ -257,7 +280,11 @@ app.get('/sub/:srvIdx/:keyId', async (req, res) => {
             axiosClient.get(`${srv.url}/access-keys`),
             axiosClient.get(`${srv.url}/metrics/transfer`)
         ]);
-        const key = kRes.data.accessKeys.find(k => String(k.id) === keyId);
+        // match hashed token first; old numeric links keep working (set sub_legacy_numeric=false in config.json to disable)
+        let key = kRes.data.accessKeys.find(k => makeSubToken(srv.url, k.id) === subToken);
+        if (!key && config.sub_legacy_numeric !== false && /^\d+$/.test(subToken)) {
+            key = kRes.data.accessKeys.find(k => String(k.id) === subToken);
+        }
         if (!key) return res.status(404).send("Key not found");
 
         const rawUsage = mRes.data.bytesTransferredByUserId[key.id] || 0;
@@ -424,7 +451,7 @@ app.post('/api/outline-proxy', requirePanelAuth, async (req, res) => {
 
 // --- KEY ACTIVITY TRACKER (Online / Offline / Last Online) ---
 const ACTIVITY_FILE = path.join(__dirname, 'key_activity.json');
-const ONLINE_WINDOW_MS = 2 * 60 * 1000; // traffic seen within 2 min = Online
+const ONLINE_WINDOW_MS = 60 * 1000; // traffic seen within 1 min = Online
 let keyActivity = {};
 let lastUsageSnapshot = {};
 try { if (fs.existsSync(ACTIVITY_FILE)) keyActivity = JSON.parse(fs.readFileSync(ACTIVITY_FILE, 'utf8')); } catch (e) {}
@@ -466,7 +493,7 @@ async function pollActivity() {
         } catch (e) {}
     }
 }
-setInterval(pollActivity, 15000);
+setInterval(pollActivity, 10000);
 setTimeout(pollActivity, 3000);
 
 app.get('/api/servers-status', requirePanelAuth, async (req, res) => {
@@ -482,11 +509,23 @@ app.get('/api/servers-status', requirePanelAuth, async (req, res) => {
             const nowTs = Date.now();
             const keysWithSub = (kRes.data.accessKeys || []).map(k => {
                 const ls = keyActivity[`${srv.url}::${k.id}`] || 0;
+                const kName = k.name || '';
+                const kLimit = k.dataLimit ? k.dataLimit.bytes : 0;
+                const kUsage = (mRes.data.bytesTransferredByUserId || {})[k.id] || 0;
+                const kBlocked = (kLimit > 0 && kLimit <= 5000) || kName.includes('[BLOCKED]') || kName.startsWith('🔴');
+                let kExpired = false;
+                if (kName.includes('|')) {
+                    const dStr = kName.split('|').pop().trim();
+                    if (/^\d{4}-\d{2}-\d{2}$/.test(dStr)) kExpired = dStr < moment.tz('Asia/Yangon').format('YYYY-MM-DD');
+                }
+                const kFull = kLimit > 5000 && kUsage >= kLimit;
+                const kEnded = kBlocked || kExpired || kFull;
                 return {
                     ...k,
                     _subUrl: getHiddifySubUrl(srv.url, k.id),
                     _lastSeen: ls,
-                    _online: ls > 0 && (nowTs - ls) <= ONLINE_WINDOW_MS
+                    _ended: kEnded,
+                    _online: !kEnded && ls > 0 && (nowTs - ls) <= ONLINE_WINDOW_MS
                 };
             });
             return {
@@ -579,12 +618,14 @@ function calculateExtendedDate(existingName, addDays) {
     return baseMoment.add(parseInt(addDays, 10), 'days').format('YYYY-MM-DD');
 }
 
-function getServerKeyboard(callbackPrefix) {
+function getServerKeyboard(callbackPrefix, chatId = null) {
     const servers = getServers();
     let keyboard = [];
     let row = [];
     servers.forEach((srv, index) => {
+        if (!canSellOn(srv, chatId)) return;
         let sName = srv.name || `Server ${index + 1}`;
+        if (!isServerEnabled(srv)) sName = `🔒 ${sName} (OFF)`;
         row.push({ text: `🖥️ ${sName}`, callback_data: `${callbackPrefix}_${index}` });
         if (row.length === 2) { keyboard.push(row); row = []; }
     });
@@ -970,6 +1011,11 @@ async function startBot() {
                 // --- RESELLER CREATE KEY (OUTPUTS BOTH OUTLINE & HIDDIFY KEYS) ---
                 if (state.status === 'RESELLER_ENTER_NAME') {
                     const { plan, reseller: rUsername, serverIndex } = userStates[chatId];
+                    if (!canSellOn(getServers()[serverIndex], chatId)) {
+                        delete userStates[chatId];
+                        saveUserStates();
+                        return bot.sendMessage(chatId, SALES_CLOSED_MSG);
+                    }
                     const customerName = text.trim().replace(/\|/g, '');
                     delete userStates[chatId];
                     saveUserStates();
@@ -1105,8 +1151,8 @@ async function startBot() {
             if (text === BTN.trial) {
                 if (!TRIAL_ENABLED) return bot.sendMessage(chatId, "⚠️ Free Trial is currently disabled.");
                 if (claimedUsers.includes(chatId)) return bot.sendMessage(chatId, "⚠️ You have already claimed a trial key.");
-                const srvKb = getServerKeyboard('trial_srv');
-                if (srvKb.length === 0) return bot.sendMessage(chatId, "❌ No servers configured.");
+                const srvKb = getServerKeyboard('trial_srv', chatId);
+                if (srvKb.length === 0) return bot.sendMessage(chatId, getServers().length > 0 ? SALES_CLOSED_MSG : "❌ No servers configured.");
                 bot.sendMessage(chatId, "🖥️ <b>Select Server for Trial:</b>", {
                     parse_mode: 'HTML',
                     reply_markup: { inline_keyboard: srvKb }
@@ -1116,6 +1162,7 @@ async function startBot() {
 
             if (text === BTN.buy) {
                 if (!config.plans || config.plans.length === 0) return bot.sendMessage(chatId, "❌ No plans available.");
+                if (getServers().length > 0 && !hasSellableServer(chatId)) return bot.sendMessage(chatId, SALES_CLOSED_MSG);
                 const keyboard = config.plans.map((p, i) => [{ text: `${p.days} Days - ${p.gb}GB - ${p.price}Ks`, callback_data: `buy_${i}` }]);
                 bot.sendMessage(chatId, "📅 <b>Choose Plan:</b>", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                 return;
@@ -1227,6 +1274,10 @@ async function startBot() {
                         ack({ text: "Already claimed or processing.", show_alert: true });
                         return;
                     }
+                    if (!canSellOn(getServers()[parseInt(data.split('_')[2], 10)], chatId)) {
+                        ack({ text: "🚫 Purchases are temporarily closed.", show_alert: true });
+                        return;
+                    }
                     processingTrials.add(chatId);
                     ack();
 
@@ -1267,12 +1318,16 @@ async function startBot() {
                         ack({ text: `⚠️ Insufficient Balance!\nNeed: ${p ? p.price : 0} Ks`, show_alert: true });
                         return;
                     }
+                    if (!hasSellableServer(chatId)) {
+                        ack({ text: "🚫 Purchases are temporarily closed.", show_alert: true });
+                        return;
+                    }
                     ack();
                     userStates[chatId] = { status: 'RESELLER_SELECT_SERVER', plan: p, reseller: rUser };
                     saveUserStates();
                     bot.sendMessage(chatId, "🖥️ <b>Select Server:</b>", {
                         parse_mode: 'HTML',
-                        reply_markup: { inline_keyboard: getServerKeyboard('rsrv') }
+                        reply_markup: { inline_keyboard: getServerKeyboard('rsrv', chatId) }
                     });
                     return;
                 }
@@ -1282,6 +1337,7 @@ async function startBot() {
                     const rUser = resellerSessions[chatId];
                     if (!rUser) return bot.sendMessage(chatId, "❌ Session Expired.");
                     const serverIndex = parseInt(data.split('_')[1], 10);
+                    if (!canSellOn(getServers()[serverIndex], chatId)) return bot.sendMessage(chatId, SALES_CLOSED_MSG);
                     if (!userStates[chatId] || userStates[chatId].status !== 'RESELLER_SELECT_SERVER') {
                         return bot.sendMessage(chatId, "❌ Flow Error. Please start over.");
                     }
@@ -1297,9 +1353,9 @@ async function startBot() {
                 if (data.startsWith('buy_') && !data.startsWith('buy_srv_')) {
                     ack();
                     const planIdx = parseInt(data.split('_')[1], 10);
-                    const srvKb = getServerKeyboard(`buy_srv_${planIdx}`);
+                    const srvKb = getServerKeyboard(`buy_srv_${planIdx}`, chatId);
                     if (srvKb.length === 0) {
-                        return bot.sendMessage(chatId, "❌ No servers configured yet.");
+                        return bot.sendMessage(chatId, getServers().length > 0 ? SALES_CLOSED_MSG : "❌ No servers configured yet.");
                     }
                     bot.sendMessage(chatId, "🖥️ <b>Select Server:</b>", {
                         parse_mode: 'HTML',
@@ -1318,6 +1374,7 @@ async function startBot() {
                     if (!p || !servers[serverIdx]) {
                         return bot.sendMessage(chatId, "❌ Plan or Server not found.");
                     }
+                    if (!canSellOn(servers[serverIdx], chatId)) return bot.sendMessage(chatId, SALES_CLOSED_MSG);
                     const sName = servers[serverIdx].name || "Server";
 
                     let payTxt = "";
