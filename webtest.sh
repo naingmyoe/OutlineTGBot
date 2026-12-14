@@ -292,6 +292,13 @@ cat << 'EOF' > /var/www/html/admin/index.html
                             <select id="server-filter" onchange="applyFilter()" class="w-full sm:w-48 bg-slate-50 border border-slate-200 text-slate-700 text-sm font-medium rounded-xl focus:ring-2 focus:ring-indigo-500 p-2 outline-none">
                                 <option value="all">All Servers</option>
                             </select>
+                            <select id="status-filter" onchange="applyFilter()" class="w-full sm:w-40 bg-slate-50 border border-slate-200 text-slate-700 text-sm font-medium rounded-xl focus:ring-2 focus:ring-indigo-500 p-2 outline-none">
+                                <option value="all">All Status</option>
+                                <option value="online">🟢 Online</option>
+                                <option value="offline">⚪ Offline</option>
+                                <option value="active">Active</option>
+                                <option value="ended">End (Expired/Full/Disabled)</option>
+                            </select>
                         </div>
                     </div>
 
@@ -955,6 +962,25 @@ cat << 'EOF' > /var/www/html/admin/index.html
             if ([...select.options].some(o => o.value === currentVal)) select.value = currentVal;
         }
 
+        function timeAgo(ts) {
+            if (!ts) return 'Never';
+            const sec = Math.floor((Date.now() - ts) / 1000);
+            if (sec < 60) return 'Just now';
+            if (sec < 3600) return Math.floor(sec / 60) + ' min ago';
+            if (sec < 86400) return Math.floor(sec / 3600) + ' hr ago';
+            return Math.floor(sec / 86400) + ' day ago';
+        }
+        function isKeyEnded(k) {
+            const name = k.name || '';
+            const rawLimit = k.dataLimit ? k.dataLimit.bytes : 0;
+            const rawUsage = globalUsageMap[`${k._serverUrl}::${k.id}`] || 0;
+            const today = new Date().toISOString().split('T')[0];
+            let exp = null;
+            if (name.includes('|')) { const d = name.split('|').pop().trim(); if (/^\d{4}-\d{2}-\d{2}$/.test(d)) exp = d; }
+            const blocked = (rawLimit > 0 && rawLimit <= 5000) || name.startsWith('🔴');
+            return blocked || (exp && exp < today) || (rawLimit > 5000 && rawUsage >= rawLimit);
+        }
+
         function applyFilter() {
             const filterVal = document.getElementById('server-filter').value;
             const searchVal = (document.getElementById('key-search').value || '').toLowerCase().trim();
@@ -962,6 +988,11 @@ cat << 'EOF' > /var/www/html/admin/index.html
             let totalBytes = 0;
 
             if (filterVal !== 'all') filteredKeys = filteredKeys.filter(k => k._serverUrl === filterVal);
+            const statusVal = (document.getElementById('status-filter') || {}).value || 'all';
+            if (statusVal === 'online') filteredKeys = filteredKeys.filter(k => k._online);
+            else if (statusVal === 'offline') filteredKeys = filteredKeys.filter(k => !k._online);
+            else if (statusVal === 'active') filteredKeys = filteredKeys.filter(k => !isKeyEnded(k));
+            else if (statusVal === 'ended') filteredKeys = filteredKeys.filter(k => isKeyEnded(k));
             if (searchVal) {
                 filteredKeys = filteredKeys.filter(k => 
                     (k.name || '').toLowerCase().includes(searchVal) || String(k.id).includes(searchVal)
@@ -1113,6 +1144,9 @@ cat << 'EOF' > /var/www/html/admin/index.html
                                         ${statusBadge}
                                         <span class="text-[11px] font-semibold text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded">${key._serverName}</span>
                                         ${expireDate ? `<span class="text-[11px] text-slate-400 font-medium">${expireDate}</span>` : ''}
+                                        ${key._online
+                                            ? `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-green-100 text-green-700 flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></span>Online</span>`
+                                            : `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-500">Offline</span>`}
                                     </div>
                                 </div>
                             </div>
@@ -1121,6 +1155,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                             </button>
                         </div>
 
+                        <div class="text-[11px] text-slate-400 font-medium mb-2">Last online: <span class="${key._online ? 'text-green-600 font-bold' : 'text-slate-500'}">${key._online ? 'Now' : timeAgo(key._lastSeen)}</span>${key._lastSeen ? ' · ' + new Date(key._lastSeen).toLocaleString() : ''}</div>
                         <div class="mb-4">
                             <div class="flex justify-between text-xs mb-1.5 font-bold text-slate-500">
                                 <span>${formatBytes(displayUsed)}</span>
