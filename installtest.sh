@@ -16,13 +16,15 @@ mkdir -p /root/vpn-shop
 SERVER_PUBLIC_IP=$(curl -4 -s ifconfig.me || curl -s ifconfig.me)
 
 if command -v pm2 &> /dev/null; then
-    pm2 stop vpn-shop 2>/dev/null
-    pm2 delete vpn-shop 2>/dev/null
+    pm2 stop vpn-shop 2>/dev/null || true
+    pm2 delete vpn-shop 2>/dev/null || true
+    pm2 delete bot 2>/dev/null || true
 fi
 
-# Kill any stray duplicate bot.js processes to prevent 409 Conflict
-pkill -f "/root/vpn-shop/bot.js" 2>/dev/null || true
-pkill -f "node bot.js" 2>/dev/null || true
+# Kill any stray duplicate bot.js processes & stale lockfile to prevent 409 Conflict
+pkill -9 -f "/root/vpn-shop/bot.js" 2>/dev/null || true
+pkill -9 -f "node bot.js" 2>/dev/null || true
+rm -f /root/vpn-shop/bot.lock
 sleep 1
 
 echo -e "${YELLOW}Writing /root/vpn-shop/bot.js...${NC}"
@@ -43,6 +45,38 @@ const path = require('path');
 const crypto = require('crypto');
 const moment = require('moment-timezone');
 const { exec } = require('child_process');
+
+// --- SINGLE INSTANCE PID LOCK (PREVENTS DUPLICATE BOT POLLING / 409 CONFLICT) ---
+const LOCK_FILE = path.join(__dirname, 'bot.lock');
+function acquireLock() {
+    try {
+        if (fs.existsSync(LOCK_FILE)) {
+            const oldPid = parseInt(fs.readFileSync(LOCK_FILE, 'utf8').trim(), 10);
+            if (oldPid && oldPid !== process.pid) {
+                try {
+                    process.kill(oldPid, 0);
+                    console.error(`⚠️ Another bot.js instance (PID ${oldPid}) is already running. Exiting to prevent 409 Conflict.`);
+                    process.exit(1);
+                } catch (e) {
+                    // Old PID no longer alive, safe to take over lock
+                }
+            }
+        }
+        fs.writeFileSync(LOCK_FILE, String(process.pid));
+    } catch (e) {}
+}
+function cleanupLock() {
+    try {
+        if (fs.existsSync(LOCK_FILE)) {
+            const lockedPid = parseInt(fs.readFileSync(LOCK_FILE, 'utf8').trim(), 10);
+            if (lockedPid === process.pid) fs.unlinkSync(LOCK_FILE);
+        }
+    } catch (e) {}
+}
+acquireLock();
+process.on('exit', cleanupLock);
+process.on('SIGINT', () => { cleanupLock(); process.exit(0); });
+process.on('SIGTERM', () => { cleanupLock(); process.exit(0); });
 
 const app = express();
 app.use(cors({ origin: true, credentials: true }));
@@ -280,7 +314,6 @@ app.get('/sub/:srvIdx/:keyId', async (req, res) => {
             axiosClient.get(`${srv.url}/access-keys`),
             axiosClient.get(`${srv.url}/metrics/transfer`)
         ]);
-        // match hashed token first; old numeric links keep working (set sub_legacy_numeric=false in config.json to disable)
         let key = kRes.data.accessKeys.find(k => makeSubToken(srv.url, k.id) === subToken);
         if (!key && config.sub_legacy_numeric !== false && /^\d+$/.test(subToken)) {
             key = kRes.data.accessKeys.find(k => String(k.id) === subToken);
@@ -451,7 +484,7 @@ app.post('/api/outline-proxy', requirePanelAuth, async (req, res) => {
 
 // --- KEY ACTIVITY TRACKER (Online / Offline / Last Online) ---
 const ACTIVITY_FILE = path.join(__dirname, 'key_activity.json');
-const ONLINE_WINDOW_MS = 60 * 1000; // traffic seen within 1 min = Online
+const ONLINE_WINDOW_MS = 60 * 1000;
 let keyActivity = {};
 let lastUsageSnapshot = {};
 try { if (fs.existsSync(ACTIVITY_FILE)) keyActivity = JSON.parse(fs.readFileSync(ACTIVITY_FILE, 'utf8')); } catch (e) {}
@@ -467,7 +500,6 @@ function updateActivity(srvUrl, metrics, expKeys) {
         if (prev !== undefined && bytes > prev) { keyActivity[ck] = now; changed = true; }
         lastUsageSnapshot[ck] = bytes;
     }
-    // Optional: newer Outline servers report lastTrafficSeen (seeds history after restart)
     (expKeys || []).forEach(k => {
         let t = k && k.connection && k.connection.lastTrafficSeen;
         if (!t) return;
@@ -576,7 +608,20 @@ app.post('/api/update-config', requirePanelAuth, (req, res) => {
         fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
         if (newResellers) { resellers = newResellers; saveResellers(); }
         res.json({ success: true, config: config });
-        setTimeout(() => { loadConfig(); if (needBotRestart) startBot(); }, 1000);
+        if (needBotRestart) {
+            setTimeout(async () => {
+                if (process.env.pm_id !== undefined) {
+                    try {
+                        if (bot) await bot.stopPolling({ cancel: true });
+                    } catch (e) {}
+                    cleanupLock();
+                    process.exit(0);
+                } else {
+                    loadConfig();
+                    startBot();
+                }
+            }, 800);
+        }
     } catch (error) { res.status(500).json({ success: false }); }
 });
 
@@ -728,13 +773,11 @@ async function startBot() {
             bot = null;
             try {
                 oldBot.removeAllListeners();
-                // keep silent no-op handlers so a dying old instance never spams the error log
                 oldBot.on('polling_error', () => {});
                 oldBot.on('error', () => {});
                 await oldBot.stopPolling({ cancel: true });
             } catch (e) {}
-            // give Telegram time to release the old getUpdates request (prevents 409 on restart)
-            await new Promise(r => setTimeout(r, 3500));
+            await new Promise(r => setTimeout(r, 11000));
         }
         if (!config.bot_token) return;
 
@@ -749,14 +792,15 @@ async function startBot() {
         console.log("🚀 Starting Bot (IPv4 Only)...");
         bot = new TelegramBot(config.bot_token, {
             polling: {
-                interval: 300,
-                autoStart: true,
+                interval: 1000,
+                autoStart: false,
                 params: { timeout: 10 }
             },
             request: {
                 family: 4,
+                timeout: 25000,
                 agentOptions: {
-                    keepAlive: true,
+                    keepAlive: false,
                     family: 4
                 }
             }
@@ -1999,6 +2043,8 @@ async function startBot() {
             } catch (e) {}
             finally { isGuardianRunning = false; }
         }
+
+        await bot.startPolling();
         guardianInterval = setInterval(runGuardian, 20000);
     } finally {
         isStartingBot = false;
