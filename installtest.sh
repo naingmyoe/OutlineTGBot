@@ -5,7 +5,7 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Full Backend Installer (Outline + Hiddify Dual Key + Auth + Reseller) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Full Backend Installer (Outline + Hiddify Dual Key + Auth + Reseller + Backup/Restore) ===${NC}"
 
 if [ "$EUID" -ne 0 ]; then
   echo -e "${RED}Please run as root${NC}"
@@ -911,6 +911,20 @@ async function startBot() {
             if (userStates[chatId] && userStates[chatId].status !== 'WAITING_SLIP') {
                 const state = userStates[chatId];
 
+                // --- ADMIN WAITING RESTORE FILE ---
+                if (state.status === 'ADMIN_WAITING_RESTORE_FILE') {
+                    if (text === "👮‍♂️ Admin Panel") {
+                        delete userStates[chatId];
+                        saveUserStates();
+                    } else if (text.trim().toLowerCase() === 'cancel') {
+                        delete userStates[chatId];
+                        saveUserStates();
+                        return bot.sendMessage(chatId, "❌ Restore လုပ်ငန်းစဉ်ကို ပယ်ဖျက်လိုက်ပါပြီ။", { reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true } });
+                    } else {
+                        return bot.sendMessage(chatId, "📎 Backup လုပ်ထားသော <b>.json</b> ဖိုင်ကိုသာ ပေးပို့ပါ (သို့မဟုတ်) Cancel နှိပ်ပါ။", { parse_mode: 'HTML' });
+                    }
+                }
+
                 // --- ADMIN ADD NEW RESELLER ---
                 if (state.status === 'ADMIN_ADD_RESELLER_USER') {
                     if (!isAdmin(chatId)) return;
@@ -1125,7 +1139,7 @@ async function startBot() {
                     saveUserStates();
                     return;
                 }
-                return;
+                if (userStates[chatId]) return;
             }
 
             if (resellerSessions[chatId]) {
@@ -1295,7 +1309,8 @@ async function startBot() {
                     [{ text: "📊 DATABASE (Total Stats)", callback_data: "admin_db" }],
                     [{ text: "📂 ALL SERVERS (Show Keys)", callback_data: "admin_all" }],
                     [{ text: "➕ Add New Reseller", callback_data: "admin_add_reseller" }],
-                    [{ text: "👥 Reseller Users", callback_data: "admin_resellers" }, { text: "💰 Reseller Topup", callback_data: "admin_topup" }]
+                    [{ text: "👥 Reseller Users", callback_data: "admin_resellers" }, { text: "💰 Reseller Topup", callback_data: "admin_topup" }],
+                    [{ text: "💾 Backup Data", callback_data: "admin_backup" }, { text: "♻️ Restore Data", callback_data: "admin_restore" }]
                 ];
                 servers.forEach((s, idx) => {
                     let sName = s.name || `Server ${idx + 1}`;
@@ -1303,6 +1318,144 @@ async function startBot() {
                 });
                 bot.sendMessage(chatId, "🎛 <b>Admin Control Panel</b>\n\nSelect an option to manage:", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                 return;
+            }
+        });
+
+        // --- ADMIN RESTORE DOCUMENT HANDLER ---
+        bot.on('document', async (msg) => {
+            if (!msg || !msg.document) return;
+            const chatId = msg.chat.id;
+            if (!isAdmin(chatId)) return;
+            if (!userStates[chatId] || userStates[chatId].status !== 'ADMIN_WAITING_RESTORE_FILE') return;
+
+            const fileName = msg.document.file_name || '';
+            if (!fileName.toLowerCase().endsWith('.json')) {
+                return bot.sendMessage(chatId, "❌ <b>.json</b> ဖိုင်ကိုသာ ပေးပို့ပါ။ (ဥပမာ: <code>vpn-shop-backup-xxxx.json</code>)", { parse_mode: 'HTML' });
+            }
+            if (msg.document.file_size && msg.document.file_size > 15 * 1024 * 1024) {
+                return bot.sendMessage(chatId, "❌ ဖိုင်အရွယ်အစား ကြီးလွန်းပါသည် (15MB ထက် မကျော်ရပါ)။");
+            }
+
+            bot.sendMessage(chatId, "⏳ Backup ဖိုင်ကို စစ်ဆေးပြီး Restore ပြုလုပ်နေပါသည်...");
+            try {
+                const fileLink = await bot.getFileLink(msg.document.file_id);
+                const response = await axios.get(fileLink, {
+                    responseType: 'text',
+                    timeout: 20000,
+                    httpsAgent: new https.Agent({ family: 4 })
+                });
+
+                const parsed = typeof response.data === 'string' ? JSON.parse(response.data) : response.data;
+                let filesData = null;
+
+                if (parsed && parsed.files && typeof parsed.files === 'object') {
+                    filesData = parsed.files;
+                } else if (parsed && typeof parsed === 'object' && (parsed.api_urls || parsed.bot_token || parsed.plans)) {
+                    filesData = { config: parsed };
+                } else {
+                    return bot.sendMessage(chatId, "❌ Backup ဖိုင်ပုံစံ မှားယွင်းနေပါသည်။ မှန်ကန်သော VPN Shop Backup (.json) ဖိုင်ကို ပြန်ပို့ပါ။");
+                }
+
+                // Safety snapshot before overwriting current data
+                try {
+                    const preRestoreSnapshot = {
+                        saved_before_restore_at: moment().tz("Asia/Yangon").format("YYYY-MM-DD HH:mm:ss"),
+                        files: {
+                            config,
+                            resellers,
+                            claimed_users: claimedUsers,
+                            blocked_registry: blockedRegistry,
+                            all_users: allUsers,
+                            usage_offsets: usageOffsets,
+                            key_activity: keyActivity,
+                            sub_secret: SUB_SECRET
+                        }
+                    };
+                    fs.writeFileSync(path.join(__dirname, 'pre_restore_backup.json'), JSON.stringify(preRestoreSnapshot, null, 2));
+                } catch (e) {}
+
+                const sigBefore = botStartSignature(config);
+
+                if (filesData.config && typeof filesData.config === 'object') {
+                    const restoredConfig = { ...filesData.config };
+                    if (!restoredConfig.bot_token && config.bot_token) restoredConfig.bot_token = config.bot_token;
+                    if (!restoredConfig.admin_id && config.admin_id) restoredConfig.admin_id = config.admin_id;
+                    config = restoredConfig;
+                    fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
+                }
+
+                if (Array.isArray(filesData.resellers)) {
+                    resellers = filesData.resellers;
+                    saveResellers();
+                }
+
+                if (Array.isArray(filesData.claimed_users)) {
+                    claimedUsers = filesData.claimed_users;
+                    fs.writeFileSync(CLAIM_FILE, JSON.stringify(claimedUsers));
+                }
+
+                if (filesData.blocked_registry && typeof filesData.blocked_registry === 'object') {
+                    blockedRegistry = filesData.blocked_registry;
+                    saveBlockedRegistry();
+                }
+
+                if (Array.isArray(filesData.all_users)) {
+                    allUsers = filesData.all_users;
+                    fs.writeFileSync(ALL_USERS_FILE, JSON.stringify(allUsers));
+                }
+
+                if (filesData.usage_offsets && typeof filesData.usage_offsets === 'object') {
+                    usageOffsets = filesData.usage_offsets;
+                    saveOffsets();
+                }
+
+                if (filesData.key_activity && typeof filesData.key_activity === 'object') {
+                    keyActivity = filesData.key_activity;
+                    saveActivity();
+                }
+
+                if (typeof filesData.sub_secret === 'string' && filesData.sub_secret.trim()) {
+                    SUB_SECRET = filesData.sub_secret.trim();
+                    try { fs.writeFileSync(SUB_SECRET_FILE, SUB_SECRET, { mode: 0o600 }); } catch (e) {}
+                }
+
+                delete userStates[chatId];
+                saveUserStates();
+
+                const srvCount = getServers().length;
+                const planCount = (config.plans || []).length;
+                const resellerCount = resellers.length;
+                const userCount = allUsers.length;
+                const trialCount = claimedUsers.length;
+                const needRestart = sigBefore !== botStartSignature(config);
+
+                await bot.sendMessage(
+                    chatId,
+                    `✅ <b>Data Restore အောင်မြင်ပါသည်!</b>\n\n` +
+                    `🖥️ <b>Servers:</b> ${srvCount}\n` +
+                    `📦 <b>Plans:</b> ${planCount}\n` +
+                    `🤝 <b>Resellers:</b> ${resellerCount}\n` +
+                    `👥 <b>Bot Users:</b> ${userCount}\n` +
+                    `🆓 <b>Trial Claimed:</b> ${trialCount}\n` +
+                    (needRestart ? `\n🔄 <i>Bot Settings ပြောင်းလဲမှုရှိသဖြင့် Bot ကို Auto Restart ပြုလုပ်နေပါသည်...</i>` : ``),
+                    { parse_mode: 'HTML', reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true } }
+                );
+
+                if (needRestart) {
+                    setTimeout(async () => {
+                        if (process.env.pm_id !== undefined) {
+                            try { if (bot) await bot.stopPolling({ cancel: true }); } catch (e) {}
+                            cleanupLock();
+                            process.exit(0);
+                        } else {
+                            loadConfig();
+                            startBot();
+                        }
+                    }, 1000);
+                }
+            } catch (err) {
+                console.error("Restore Error:", err);
+                bot.sendMessage(chatId, `❌ Restore မအောင်မြင်ပါ: ${escapeHtml(err.message || 'Invalid JSON File')}`, { parse_mode: 'HTML' });
             }
         });
 
@@ -1452,6 +1605,76 @@ async function startBot() {
 
                 // --- ADMIN CALLBACKS ---
                 if (isAdmin(chatId)) {
+                    if (data === 'admin_backup') {
+                        ack({ text: "Creating Backup..." });
+                        loadConfig();
+                        const timestamp = moment().tz("Asia/Yangon").format("YYYY-MM-DD_HH-mm-ss");
+                        const createdAt = moment().tz("Asia/Yangon").format("YYYY-MM-DD HH:mm:ss");
+                        const backupPayload = {
+                            app: "vpn-shop",
+                            version: 1,
+                            created_at: createdAt,
+                            files: {
+                                config: config,
+                                resellers: resellers,
+                                claimed_users: claimedUsers,
+                                blocked_registry: blockedRegistry,
+                                all_users: allUsers,
+                                usage_offsets: usageOffsets,
+                                key_activity: keyActivity,
+                                sub_secret: SUB_SECRET
+                            }
+                        };
+                        const tmpFile = path.join('/tmp', `vpn-shop-backup-${timestamp}.json`);
+                        try {
+                            fs.writeFileSync(tmpFile, JSON.stringify(backupPayload, null, 2));
+                            const srvCount = getServers().length;
+                            const planCount = (config.plans || []).length;
+                            const resellerCount = resellers.length;
+                            const userCount = allUsers.length;
+                            const trialCount = claimedUsers.length;
+                            const caption = `💾 <b>VPN Shop Full Backup</b>\n` +
+                                `📅 <b>Date:</b> ${createdAt}\n` +
+                                `🖥️ <b>Servers:</b> ${srvCount} | 📦 <b>Plans:</b> ${planCount}\n` +
+                                `🤝 <b>Resellers:</b> ${resellerCount} | 👥 <b>Bot Users:</b> ${userCount}\n` +
+                                `🆓 <b>Trial Claimed:</b> ${trialCount}\n\n` +
+                                `⚠️ <i>ဤ .json ဖိုင်ကို သိမ်းဆည်းထားပါ။ VPS အသစ်ပြောင်းလျှင် Admin Panel &gt; Restore Data မှ ပြန်တင်နိုင်ပါသည်။</i>`;
+                            await bot.sendDocument(chatId, tmpFile, { caption, parse_mode: 'HTML' });
+                        } catch (e) {
+                            bot.sendMessage(chatId, `❌ Backup မအောင်မြင်ပါ: ${escapeHtml(e.message || 'Error')}`, { parse_mode: 'HTML' });
+                        } finally {
+                            try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (e) {}
+                        }
+                        return;
+                    }
+
+                    if (data === 'admin_restore') {
+                        ack();
+                        userStates[chatId] = { status: 'ADMIN_WAITING_RESTORE_FILE' };
+                        saveUserStates();
+                        bot.sendMessage(
+                            chatId,
+                            "♻️ <b>Restore Data from Backup</b>\n\n" +
+                            "ယခင် Backup လုပ်ထားသော <b>.json</b> ဖိုင်ကို ဤနေရာသို့ ပေးပို့ (Upload / Forward) လုပ်ပါ။\n\n" +
+                            "⚠️ <i>သတိပြုရန်: Restore လုပ်လိုက်ပါက လက်ရှိ Settings, Resellers နှင့် User Data များကို Backup ဖိုင်ထဲက အတိုင်း အစားထိုးသွားပါမည်။</i>",
+                            {
+                                parse_mode: 'HTML',
+                                reply_markup: {
+                                    inline_keyboard: [[{ text: "❌ Cancel Restore", callback_data: "admin_restore_cancel" }]]
+                                }
+                            }
+                        );
+                        return;
+                    }
+
+                    if (data === 'admin_restore_cancel') {
+                        ack();
+                        delete userStates[chatId];
+                        saveUserStates();
+                        bot.editMessageText("❌ Restore လုပ်ငန်းစဉ်ကို ပယ်ဖျက်လိုက်ပါပြီ။", { chat_id: chatId, message_id: q.message.message_id }).catch(() => {});
+                        return;
+                    }
+
                     if (data === 'admin_add_reseller') {
                         ack();
                         userStates[chatId] = { status: 'ADMIN_ADD_RESELLER_USER' };
