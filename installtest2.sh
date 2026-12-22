@@ -6,7 +6,7 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Full Backend Installer (Outline + Hiddify Dual Key + Dynamic ssconf + Mini Web Switch Server + Auth + Reseller + Backup/Restore) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Full Backend Installer (Outline + Hiddify Dual Key + Dynamic ssconf + Mini Web Switch Server :8443 + Auth + Reseller + Backup/Restore) ===${NC}"
 
 if [ "$EUID" -ne 0 ]; then
   echo -e "${RED}Please run as root${NC}"
@@ -296,7 +296,7 @@ function makeSubToken(serverUrl, keyId) {
     return crypto.createHmac('sha256', SUB_SECRET).update(`${String(serverUrl).replace(/\/$/, '')}|${keyId}`).digest('hex').slice(0, 12);
 }
 
-// --- DYNAMIC SSCONF & MINI APP HELPERS (NO PORT NUMBER) ---
+// --- DYNAMIC SSCONF & MINI APP HELPERS (WITH :8443 PORT PRESERVED) ---
 function getOrCreateSsconfToken(serverUrl, keyId) {
     const cleanUrl = String(serverUrl).replace(/\/$/, '');
     const kId = String(keyId);
@@ -315,7 +315,7 @@ function getSsconfUrl(serverUrl, keyId, label = '') {
     const host = (config.sub_domain && config.sub_domain.trim()) ? config.sub_domain.trim() : '';
     if (!host) return '';
     const token = getOrCreateSsconfToken(serverUrl, keyId);
-    const cleanHost = host.replace(/^https?:\/\//, '').replace(/\/$/, '').replace(/:\d+$/, '');
+    const cleanHost = host.replace(/^https?:\/\//, '').replace(/\/$/, '');
     const tag = label ? '#' + encodeURIComponent(label) : '';
     return `ssconf://${cleanHost}/ssconf/${token}.json${tag}`;
 }
@@ -560,7 +560,7 @@ app.post('/api/mini/delete-key', requireMiniAuth, async (req, res) => {
     }
 });
 
-// --- HIDDIFY SUB URL (NO PORT NUMBER) ---
+// --- HIDDIFY SUB URL (WITH :8443 PORT PRESERVED) ---
 function getHiddifySubUrl(serverUrl, keyId) {
     const servers = getServers();
     const srvIdx = servers.findIndex(s => s.url === serverUrl);
@@ -568,7 +568,7 @@ function getHiddifySubUrl(serverUrl, keyId) {
     if (srvIdx === -1 || !host) return '';
     const hasProto = host.startsWith('http://') || host.startsWith('https://');
     const proto = hasProto ? '' : 'https://';
-    const cleanHost = host.replace(/\/$/, '').replace(/:\d+$/, '');
+    const cleanHost = host.replace(/\/$/, '');
     return `${proto}${cleanHost}/sub/${srvIdx}/${makeSubToken(serverUrl, keyId)}`;
 }
 
@@ -1156,7 +1156,7 @@ async function startBot() {
             if (!host) return "";
             const hasProto = host.startsWith("http://") || host.startsWith("https://");
             const proto = hasProto ? "" : "https://";
-            const cleanHost = host.replace(/\/$/, "").replace(/:\d+$/, "");
+            const cleanHost = host.replace(/\/$/, "");
             return `${proto}${cleanHost}/mini/`;
         }
 
@@ -1534,7 +1534,7 @@ async function startBot() {
                 return;
             }
 
-            // --- SWITCH SERVER BUTTON (OPENS MINI WEB) ---
+            // --- SWITCH SERVER BUTTON (OPENS MINI WEB :8443) ---
             if (text === BTN.switch_server) {
                 const miniUrl = getMiniAppUrl();
                 if (miniUrl) {
@@ -2685,7 +2685,7 @@ cd /root/vpn-shop
 NODE_OPTIONS="--dns-result-order=ipv4first" SERVER_IP="$SERVER_PUBLIC_IP" pm2 start bot.js --name "vpn-shop" --update-env
 pm2 save
 
-echo -e "${GREEN}=== STEP 1 COMPLETE (Backend, Hiddify Sub, Dynamic ssconf without :8443, Mini Web Switch Server Running Securely) ===${NC}"
+echo -e "${GREEN}=== STEP 1 COMPLETE (Backend, Hiddify Sub :8443, Dynamic ssconf :8443, Mini Web Switch Server :8443 Running Securely) ===${NC}"
 INSTALLER
 chmod +x /root/installtest.sh
 /root/installtest.sh
