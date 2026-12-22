@@ -6,7 +6,7 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Full Backend Installer (Outline + Hiddify Dual Key + Dynamic ssconf + Mini Web Switch Server :8443 + Auth + Reseller + Backup/Restore) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Full Backend Installer (Outline + Hiddify Dual Key + Dynamic ssconf + Inline Mini Web Switch Server :8443 + Auth + Reseller + Backup/Restore) ===${NC}"
 
 if [ "$EUID" -ne 0 ]; then
   echo -e "${RED}Please run as root${NC}"
@@ -1160,17 +1160,13 @@ async function startBot() {
             return `${proto}${cleanHost}/mini/`;
         }
 
+        // --- FIXED: Reply Keyboard sends plain button so clicking it triggers Inline web_app button (passes tg.initData!) ---
         function getMainMenu(userId) {
             let kb = []; let row1 = [];
             if (TRIAL_ENABLED) row1.push({ text: BTN.trial });
             row1.push({ text: BTN.buy }); kb.push(row1);
             kb.push([{ text: BTN.mykey }, { text: BTN.info }]);
-            const miniUrl = getMiniAppUrl();
-            if (miniUrl) {
-                kb.push([{ text: BTN.switch_server, web_app: { url: miniUrl } }]);
-            } else {
-                kb.push([{ text: BTN.switch_server }]);
-            }
+            kb.push([{ text: BTN.switch_server }]);
             kb.push([{ text: BTN.reseller }, { text: BTN.support }]);
             if (isAdmin(userId)) kb.unshift([{ text: "👮‍♂️ Admin Panel" }]);
             return kb;
@@ -1534,11 +1530,11 @@ async function startBot() {
                 return;
             }
 
-            // --- SWITCH SERVER BUTTON (OPENS MINI WEB :8443) ---
+            // --- SWITCH SERVER BUTTON (SENDS INLINE web_app BUTTON SO tg.initData IS ALWAYS PASSED) ---
             if (text === BTN.switch_server) {
                 const miniUrl = getMiniAppUrl();
                 if (miniUrl) {
-                    return bot.sendMessage(chatId, "🔄 <b>Server ပြောင်းလဲရန် Mini App ကို ဖွင့်ပါ:</b>", {
+                    return bot.sendMessage(chatId, "🔄 <b>Server ပြောင်းလဲရန် အောက်ပါ Mini Web ခလုတ်ကို နှိပ်ပါ:</b>", {
                         parse_mode: 'HTML',
                         reply_markup: { inline_keyboard: [[{ text: "🚀 Open Mini Web", web_app: { url: miniUrl } }]] }
                     });
@@ -2685,7 +2681,7 @@ cd /root/vpn-shop
 NODE_OPTIONS="--dns-result-order=ipv4first" SERVER_IP="$SERVER_PUBLIC_IP" pm2 start bot.js --name "vpn-shop" --update-env
 pm2 save
 
-echo -e "${GREEN}=== STEP 1 COMPLETE (Backend, Hiddify Sub :8443, Dynamic ssconf :8443, Mini Web Switch Server :8443 Running Securely) ===${NC}"
+echo -e "${GREEN}=== STEP 1 COMPLETE (Backend, Hiddify Sub :8443, Dynamic ssconf :8443, Inline Mini Web Switch Server :8443 Running Securely) ===${NC}"
 INSTALLER
 chmod +x /root/installtest.sh
 /root/installtest.sh
