@@ -14,6 +14,7 @@ if [ "$EUID" -ne 0 ]; then
 fi
 
 mkdir -p /var/www/html/admin
+mkdir -p /var/www/html/mini
 rm -rf /var/www/html/admin/index.html
 
 cat << 'EOF' > /var/www/html/admin/index.html
@@ -598,7 +599,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 <div class="grid grid-cols-2 gap-4">
                     <div>
                         <label class="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 ml-1">Data Limit</label>
-                        <div class="flex rounded-xl overflow-hidden border border-slate-200 bg-slate-50 focus-within:bg-white focus-within:ring-2 focus-within:ring-indigo-500">
+                        <div class="flex rounded-xl overflow-hidden border border-slate-200 bg-slate-50 focus-within:bg-white focus-within:ring-2 focus:ring-indigo-500">
                             <input type="number" id="key-limit" class="w-full p-3 bg-transparent outline-none text-sm" placeholder="Unlimited" min="0.1" step="0.1">
                             <select id="key-unit" class="bg-slate-100 border-l border-slate-200 px-2.5 text-xs font-bold text-slate-600 outline-none">
                                 <option value="GB">GB</option>
@@ -1529,43 +1530,143 @@ cat << 'EOF' > /var/www/html/admin/index.html
 </html>
 EOF
 
-cat << 'NGINX' > /etc/nginx/sites-available/default
+SSL_CERT="/etc/letsencrypt/live/key.outlinevpn.dpdns.org/fullchain.pem"
+SSL_KEY="/etc/letsencrypt/live/key.outlinevpn.dpdns.org/privkey.pem"
+
+if [ -f "$SSL_CERT" ] && [ -f "$SSL_KEY" ]; then
+cat << NGINX > /etc/nginx/sites-available/default
 server {
     listen 80;
-    server_name _;
+    server_name key.outlinevpn.dpdns.org _;
     root /var/www/html;
     index index.html;
 
     location /api/ {
         proxy_pass http://127.0.0.1:3000/api/;
         proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection 'upgrade';
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_cache_bypass $http_upgrade;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_cache_bypass \$http_upgrade;
     }
 
     location /sub/ {
         proxy_pass http://127.0.0.1:3000/sub/;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host \$host;
     }
 
     location /ssconf/ {
         proxy_pass http://127.0.0.1:3000/ssconf/;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    }
+
+    location /mini/ {
+        alias /var/www/html/mini/;
+        index index.html;
+        try_files \$uri \$uri/ /mini/index.html;
     }
 
     location / {
-        try_files $uri $uri/ =404;
+        try_files \$uri \$uri/ =404;
+    }
+}
+
+server {
+    listen 8443 ssl;
+    server_name key.outlinevpn.dpdns.org _;
+    root /var/www/html;
+    index index.html;
+
+    ssl_certificate $SSL_CERT;
+    ssl_certificate_key $SSL_KEY;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:3000/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_cache_bypass \$http_upgrade;
+    }
+
+    location /sub/ {
+        proxy_pass http://127.0.0.1:3000/sub/;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+    }
+
+    location /ssconf/ {
+        proxy_pass http://127.0.0.1:3000/ssconf/;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    }
+
+    location /mini/ {
+        alias /var/www/html/mini/;
+        index index.html;
+        try_files \$uri \$uri/ /mini/index.html;
+    }
+
+    location / {
+        try_files \$uri \$uri/ =404;
     }
 }
 NGINX
-systemctl restart nginx
+else
+cat << NGINX > /etc/nginx/sites-available/default
+server {
+    listen 80;
+    server_name key.outlinevpn.dpdns.org _;
+    root /var/www/html;
+    index index.html;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:3000/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_cache_bypass \$http_upgrade;
+    }
+
+    location /sub/ {
+        proxy_pass http://127.0.0.1:3000/sub/;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+    }
+
+    location /ssconf/ {
+        proxy_pass http://127.0.0.1:3000/ssconf/;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    }
+
+    location /mini/ {
+        alias /var/www/html/mini/;
+        index index.html;
+        try_files \$uri \$uri/ /mini/index.html;
+    }
+
+    location / {
+        try_files \$uri \$uri/ =404;
+    }
+}
+NGINX
+fi
+
+nginx -t && systemctl restart nginx
 
 echo -e "${GREEN}=== STEP 2 COMPLETE! ===${NC}"
 echo -e "Panel URL: http://$(curl -s ifconfig.me)"
