@@ -894,7 +894,7 @@ app.get('/api/config', requirePanelAuth, (req, res) => {
 });
 
 function botStartSignature(c) {
-    return JSON.stringify([c.bot_token, c.admin_id, c.welcome_msg, c.trial_enabled, c.trial_days, c.trial_gb, c.buttons]);
+    return JSON.stringify([c.bot_token, c.admin_id, c.welcome_msg, c.trial_enabled, c.trial_days, c.trial_gb, c.buttons, c.mini_app_url]);
 }
 app.post('/api/update-config', requirePanelAuth, (req, res) => {
     try {
@@ -2711,7 +2711,7 @@ cd /root/vpn-shop
 NODE_OPTIONS="--dns-result-order=ipv4first" SERVER_IP="$SERVER_PUBLIC_IP" pm2 start bot.js --name "vpn-shop" --update-env
 pm2 save
 
-echo -e "${GREEN}=== STEP 1 COMPLETE (Full Code: Dynamic ssconf://, Dynamic Hiddify /sub/:token, Inline Mini Web Switch Server :8443, Auth, Reseller, Backup/Restore, Guardian) ===${NC}"
+echo -e "${GREEN}=== STEP 1 COMPLETE (Full Code: Switch Server Name + Mini Web URL + Dynamic ssconf:// + Dynamic Hiddify /sub/:token + Auth + Reseller + Backup/Restore + Guardian) ===${NC}"
 INSTALLER
 chmod +x /root/installtest.sh
 /root/installtest.sh
