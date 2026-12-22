@@ -1,4 +1,4 @@
-cat << 'INSTALLER' > /root/installtest_updated.sh
+cat << 'INSTALLER' > /root/installtest.sh
 #!/bin/bash
 
 RED='\033[0;31m'
@@ -6,7 +6,7 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Full Backend Installer (Outline + Hiddify Dual Key + Mini App + Auth + Reseller + Backup/Restore) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Full Backend Installer (Outline + Hiddify Dual Key + Dynamic ssconf + Switch Server + Mini App + Auth + Reseller + Backup/Restore) ===${NC}"
 
 if [ "$EUID" -ne 0 ]; then
   echo -e "${RED}Please run as root${NC}"
@@ -179,7 +179,6 @@ function isAdminChat(chatId) {
     const ids = config.admin_id ? String(config.admin_id).split(',').map(i => i.trim()) : [];
     return ids.includes(String(chatId));
 }
-// admins can always sell/use disabled servers; normal users cannot
 function canSellOn(srv, chatId) { return !!srv && (isServerEnabled(srv) || isAdminChat(chatId)); }
 function hasSellableServer(chatId) { return getServers().some(srv => canSellOn(srv, chatId)); }
 const SALES_CLOSED_MSG = "🚫 Purchases are temporarily closed. Please try again later.\n🚫 ယခု ဝယ်ယူခွင့် ယာယီပိတ်ထားပါသည်။ ခဏနေမှ ပြန်ကြိုးစားပါ။";
@@ -297,7 +296,7 @@ function makeSubToken(serverUrl, keyId) {
     return crypto.createHmac('sha256', SUB_SECRET).update(`${String(serverUrl).replace(/\/$/, '')}|${keyId}`).digest('hex').slice(0, 12);
 }
 
-// --- DYNAMIC SSCONF & MINI APP HELPERS ---
+// --- DYNAMIC SSCONF & MINI APP HELPERS (NO PORT NUMBER) ---
 function getOrCreateSsconfToken(serverUrl, keyId) {
     const cleanUrl = String(serverUrl).replace(/\/$/, '');
     const kId = String(keyId);
@@ -316,7 +315,7 @@ function getSsconfUrl(serverUrl, keyId, label = '') {
     const host = (config.sub_domain && config.sub_domain.trim()) ? config.sub_domain.trim() : '';
     if (!host) return '';
     const token = getOrCreateSsconfToken(serverUrl, keyId);
-    const cleanHost = host.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    const cleanHost = host.replace(/^https?:\/\//, '').replace(/\/$/, '').replace(/:\d+$/, '');
     const tag = label ? '#' + encodeURIComponent(label) : '';
     return `ssconf://${cleanHost}/ssconf/${token}.json${tag}`;
 }
@@ -561,14 +560,16 @@ app.post('/api/mini/delete-key', requireMiniAuth, async (req, res) => {
     }
 });
 
+// --- HIDDIFY SUB URL (NO PORT NUMBER) ---
 function getHiddifySubUrl(serverUrl, keyId) {
     const servers = getServers();
     const srvIdx = servers.findIndex(s => s.url === serverUrl);
-    const host = (config.sub_domain && config.sub_domain.trim()) ? config.sub_domain.trim() : (process.env.SERVER_IP || '');
+    let host = (config.sub_domain && config.sub_domain.trim()) ? config.sub_domain.trim() : (process.env.SERVER_IP || '');
     if (srvIdx === -1 || !host) return '';
-    const proto = host.startsWith('http') ? '' : 'http://';
-    const portSuffix = (config.panel_port && parseInt(config.panel_port) !== 80 && !host.includes(':')) ? `:${config.panel_port}` : '';
-    return `${proto}${host}${portSuffix}/sub/${srvIdx}/${makeSubToken(serverUrl, keyId)}`;
+    const hasProto = host.startsWith('http://') || host.startsWith('https://');
+    const proto = hasProto ? '' : 'https://';
+    const cleanHost = host.replace(/\/$/, '').replace(/:\d+$/, '');
+    return `${proto}${cleanHost}/sub/${srvIdx}/${makeSubToken(serverUrl, keyId)}`;
 }
 
 // --- HIDDIFY SUBSCRIPTION ENDPOINT (PUBLIC FOR VPN CLIENTS) ---
@@ -1103,6 +1104,7 @@ async function startBot() {
             trial: (config.buttons && config.buttons.trial) ? config.buttons.trial : "🆓 Free Trial",
             buy: (config.buttons && config.buttons.buy) ? config.buttons.buy : "🛒 Buy Key",
             mykey: (config.buttons && config.buttons.mykey) ? config.buttons.mykey : "🔑 My Key",
+            switch_server: (config.buttons && config.buttons.switch_server) ? config.buttons.switch_server : "🔄 Switch Server",
             info: (config.buttons && config.buttons.info) ? config.buttons.info : "👤 Account Info",
             support: (config.buttons && config.buttons.support) ? config.buttons.support : "🆘 Support",
             reseller: (config.buttons && config.buttons.reseller) ? config.buttons.reseller : "🤝 Reseller Login",
@@ -1151,6 +1153,7 @@ async function startBot() {
             if (TRIAL_ENABLED) row1.push({ text: BTN.trial });
             row1.push({ text: BTN.buy }); kb.push(row1);
             kb.push([{ text: BTN.mykey }, { text: BTN.info }]);
+            kb.push([{ text: BTN.switch_server }]);
             kb.push([{ text: BTN.reseller }, { text: BTN.support }]);
             if (isAdmin(userId)) kb.unshift([{ text: "👮‍♂️ Admin Panel" }]);
             return kb;
@@ -1514,6 +1517,35 @@ async function startBot() {
                 return;
             }
 
+            // --- SWITCH SERVER BUTTON ---
+            if (text === BTN.switch_server) {
+                bot.sendMessage(chatId, "🔎 ပြောင်းလဲလိုသော Key များကို ရှာနေပါသည်...");
+                try {
+                    const results = await findKeyByTelegramId(chatId);
+                    if (!results || results.length === 0) {
+                        return bot.sendMessage(chatId, "❌ <b>Key Not Found!</b> (သင်၏ Telegram ID ဖြင့် ဝယ်ယူထားသော Key မတွေ့ပါ)", { parse_mode: 'HTML' });
+                    }
+                    let kb = [];
+                    results.forEach(({ key, serverUrl, serverName }) => {
+                        const isTrial = (key.name || '').startsWith('TEST_');
+                        if (!isAdmin(chatId) && isTrial) return;
+                        const cleanName = cleanDisplayName(key.name || 'Key');
+                        const tok = getOrCreateSsconfToken(serverUrl, key.id);
+                        kb.push([{ text: `🔄 ${cleanName} (${serverName})`, callback_data: `swk_${tok}` }]);
+                    });
+                    if (kb.length === 0) {
+                        return bot.sendMessage(chatId, "⚠️ Free Trial Key များသည် Server ပြောင်းလို့မရပါ။");
+                    }
+                    bot.sendMessage(chatId, "🔄 <b>Server ပြောင်းလဲလိုသော Key ကို ရွေးချယ်ပါ:</b>", {
+                        parse_mode: 'HTML',
+                        reply_markup: { inline_keyboard: kb }
+                    });
+                } catch (e) {
+                    bot.sendMessage(chatId, "⚠️ Server Error");
+                }
+                return;
+            }
+
             // --- MY KEY BUTTON (OUTPUTS BOTH OUTLINE & HIDDIFY KEYS) ---
             if (text === BTN.mykey) {
                 bot.sendMessage(chatId, "🔎 Searching your keys by Telegram ID...");
@@ -1752,6 +1784,73 @@ async function startBot() {
             };
 
             try {
+                // --- SWITCH SERVER: SELECT TARGET SERVER ---
+                if (data.startsWith('swk_')) {
+                    ack();
+                    const tok = data.slice(4);
+                    const mapping = ssconfMap[tok];
+                    if (!mapping) return bot.sendMessage(chatId, "❌ Key mapping မတွေ့ပါ။");
+                    const servers = getServers();
+                    const curUrl = String(mapping.serverUrl).replace(/\/$/, '');
+                    let kb = [];
+                    let row = [];
+                    servers.forEach((srv, idx) => {
+                        if (!canSellOn(srv, chatId)) return;
+                        if (String(srv.url).replace(/\/$/, '') === curUrl) return;
+                        row.push({ text: `🖥️ ${srv.name || ("Server " + (idx + 1))}`, callback_data: `swto_${tok}_${idx}` });
+                        if (row.length === 2) { kb.push(row); row = []; }
+                    });
+                    if (row.length > 0) kb.push(row);
+                    if (kb.length === 0) return bot.sendMessage(chatId, "⚠️ ပြောင်းလဲနိုင်သော အခြား Server မရှိသေးပါ။");
+                    bot.editMessageText("🖥️ <b>ပြောင်းလဲလိုသော Server အသစ်ကို ရွေးချယ်ပါ:</b>", {
+                        chat_id: chatId,
+                        message_id: q.message.message_id,
+                        parse_mode: 'HTML',
+                        reply_markup: { inline_keyboard: kb }
+                    }).catch(() => {
+                        bot.sendMessage(chatId, "🖥️ <b>ပြောင်းလဲလိုသော Server အသစ်ကို ရွေးချယ်ပါ:</b>", {
+                            parse_mode: 'HTML',
+                            reply_markup: { inline_keyboard: kb }
+                        });
+                    });
+                    return;
+                }
+
+                // --- SWITCH SERVER: EXECUTE ---
+                if (data.startsWith('swto_')) {
+                    const lastIdx = data.lastIndexOf('_');
+                    const tok = data.slice(5, lastIdx);
+                    const targetIdx = parseInt(data.slice(lastIdx + 1), 10);
+                    ack({ text: "Switching Server..." });
+                    bot.editMessageText("⏳ Server ပြောင်းလဲနေပါသည်... ခဏစောင့်ပါ။", {
+                        chat_id: chatId,
+                        message_id: q.message.message_id
+                    }).catch(() => {});
+                    try {
+                        const mapping = ssconfMap[tok];
+                        if (!mapping) throw new Error("Key mapping မတွေ့ပါ။");
+                        if (!isAdmin(chatId)) {
+                            const kRes = await axiosClient.get(`${mapping.serverUrl}/access-keys`);
+                            const key = (kRes.data.accessKeys || []).find(k => String(k.id) === String(mapping.keyId));
+                            if (!key || !key.name || !key.name.includes(`[ID:${chatId}]`)) {
+                                throw new Error("Access Denied");
+                            }
+                            if (key.name.startsWith('TEST_')) {
+                                throw new Error("Free Trial Key များ Server ပြောင်းလို့မရပါ။");
+                            }
+                        }
+                        const result = await switchKeyServer(tok, targetIdx);
+                        const ssconfUrl = getSsconfUrl(result.newKey._serverUrl, result.newKey.id, cleanDisplayName(result.newKey.name || ''));
+                        const subUrl = getHiddifySubUrl(result.newKey._serverUrl, result.newKey.id);
+                        const outlineUrl = `${formatAccessUrl(result.newKey.accessUrl)}#${encodeURIComponent(cleanDisplayName(result.newKey.name || ''))}`;
+                        const header = `✅ <b>Server ပြောင်းလဲခြင်း အောင်မြင်ပါသည်!</b>\n\n🖥️ New Server: <b>${escapeHtml(result.serverName)}</b>\n📦 Remaining Data: ${result.remainingBytes > 0 ? formatBytes(result.remainingBytes) : 'Unlimited'}`;
+                        bot.sendMessage(chatId, formatDualKeyMessage(header, outlineUrl, subUrl, ssconfUrl), { parse_mode: 'HTML' });
+                    } catch (e) {
+                        bot.sendMessage(chatId, `❌ Server ပြောင်းလဲ၍ မရပါ: ${escapeHtml(e.message || 'Error')}`, { parse_mode: 'HTML' });
+                    }
+                    return;
+                }
+
                 if (data.startsWith('trial_srv_')) {
                     if (!TRIAL_ENABLED) { ack({ text: "Trial Disabled.", show_alert: true }); return; }
                     if (claimedUsers.includes(chatId) || processingTrials.has(chatId)) {
@@ -2562,7 +2661,7 @@ cd /root/vpn-shop
 NODE_OPTIONS="--dns-result-order=ipv4first" SERVER_IP="$SERVER_PUBLIC_IP" pm2 start bot.js --name "vpn-shop" --update-env
 pm2 save
 
-echo -e "${GREEN}=== STEP 1 COMPLETE (Backend, Hiddify Sub & Mini App API Running Securely) ===${NC}"
+echo -e "${GREEN}=== STEP 1 COMPLETE (Backend, Hiddify Sub, Dynamic ssconf without :8443, Switch Server & Mini App API Running Securely) ===${NC}"
 INSTALLER
-chmod +x /root/installtest_updated.sh
-/root/installtest_updated.sh
+chmod +x /root/installtest.sh
+/root/installtest.sh
