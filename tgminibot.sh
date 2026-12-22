@@ -43,7 +43,7 @@ cat << 'HTML' > /var/www/html/mini/index.html
         }
     </style>
 </head>
-<body class="min-h-screen pb-24 antialiased">
+<body class="min-h-screen pb-28 antialiased">
 
     <!-- HEADER -->
     <header class="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200 px-4 py-3.5 flex items-center justify-between">
@@ -96,11 +96,28 @@ cat << 'HTML' > /var/www/html/mini/index.html
         <section id="tab-servers" class="hidden space-y-3">
             <div class="bg-indigo-50 border border-indigo-100 rounded-2xl p-3.5 text-xs text-indigo-800">
                 <p class="font-bold flex items-center gap-1.5">
-                    <i data-lucide="info" class="w-4 h-4"></i> Available Servers
+                    <i data-lucide="info" class="w-4 h-4"></i> Available Servers & Switch
                 </p>
-                <p class="mt-1 text-[11px] text-indigo-700/90">Server ပြောင်းလိုက်ပါက လက်ကျန် GB နှင့် လက်ကျန်ရက်အတိုင်း အလိုအလျောက် ပြောင်းပေးပါမည်။ Outline App တွင် Key အသစ်ထပ်ထည့်စရာ မလိုပါ။</p>
+                <p class="mt-1 text-[11px] text-indigo-700/90">Server ပြောင်းလိုပါက ဤနေရာမှ Switch နှိပ်ပါ။ လက်ကျန် GB နှင့် လက်ကျန်ရက်အတိုင်း အလိုအလျောက် ပြောင်းပေးပါမည်။</p>
             </div>
             <div id="servers-container" class="space-y-2.5"></div>
+        </section>
+
+        <!-- PLAY STORE DOWNLOAD LINKS -->
+        <section class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-2.5">
+            <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400">App Downloads (Google Play)</p>
+            <div class="grid grid-cols-2 gap-2">
+                <a href="https://play.google.com/store/apps/details?id=org.outline.android.client" target="_blank" rel="noopener noreferrer"
+                   class="py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition">
+                    <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                    <span>Download Outline</span>
+                </a>
+                <a href="https://play.google.com/store/apps/details?id=app.hiddify.com" target="_blank" rel="noopener noreferrer"
+                   class="py-2.5 px-3 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition">
+                    <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                    <span>Download Hiddify</span>
+                </a>
+            </div>
         </section>
 
     </main>
@@ -202,6 +219,21 @@ cat << 'HTML' > /var/www/html/mini/index.html
             return (bytes / Math.pow(k, i)).toFixed(2) + ' ' + sizes[i];
         }
 
+        function getHiddifyUrl(k) {
+            if (k.subUrl) return k.subUrl;
+            return `${window.location.origin}/sub/${k.serverIndex}/${k.id}`;
+        }
+
+        function openExternalScheme(url, fallbackLabel) {
+            if (!url) return showToast('Link not available', true);
+            if (tg && typeof tg.openLink === 'function') {
+                tg.openLink(url);
+            } else {
+                window.location.href = url;
+            }
+            showToast(fallbackLabel || 'Opening app...');
+        }
+
         async function apiFetch(path, options = {}) {
             const res = await fetch(path, {
                 ...options,
@@ -279,6 +311,10 @@ cat << 'HTML' > /var/www/html/mini/index.html
             box.innerHTML = filtered.map(k => {
                 const limitStr = k.limitBytes > 0 ? formatBytes(k.limitBytes) : 'Unlimited';
                 const pct = k.limitBytes > 0 ? Math.min(100, (k.usedBytes / k.limitBytes) * 100) : 10;
+                const hiddifyUrl = getHiddifyUrl(k);
+                const hiddifyScheme = `hiddify://install-sub?url=${encodeURIComponent(hiddifyUrl)}`;
+                const outlineScheme = k.ssconfUrl || '';
+
                 const statusBadge = k.isBlocked
                     ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-100 text-red-700">Blocked</span>`
                     : k.isExpired
@@ -289,27 +325,32 @@ cat << 'HTML' > /var/www/html/mini/index.html
                     ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-100 text-sky-700">Trial</span>`
                     : `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-700">Active</span>`;
 
-                const switchBtn = k.canSwitch
-                    ? `<button onclick="openSwitchModal('${k.token}')" class="flex-1 py-2 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition">
-                        <i data-lucide="arrow-left-right" class="w-3.5 h-3.5"></i> Switch Server
-                       </button>`
-                    : `<button disabled class="flex-1 py-2 px-3 bg-slate-100 text-slate-400 rounded-xl text-[11px] font-bold cursor-not-allowed">
-                        ${k.isTrial ? 'Trial (Cannot Switch)' : 'Inactive (Cannot Switch)'}
-                       </button>`;
-
-                const adminBtns = me.isAdmin ? `
-                    <button onclick="openEditModal('${k.token}')" class="p-2 bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-600 rounded-xl transition" title="Edit">
-                        <i data-lucide="pencil" class="w-4 h-4"></i>
-                    </button>
-                    <button onclick="deleteKey('${k.token}')" class="p-2 bg-slate-100 hover:bg-red-50 text-slate-600 hover:text-red-600 rounded-xl transition" title="Delete">
-                        <i data-lucide="trash-2" class="w-4 h-4"></i>
-                    </button>
+                const userActionRow = !me.isAdmin ? `
+                    <div class="grid grid-cols-2 gap-1.5 pt-1">
+                        <button onclick="openExternalScheme('${outlineScheme.replace(/'/g, "\\'")}', 'Opening Outline...')" class="py-2 px-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition">
+                            <i data-lucide="shield-plus" class="w-3.5 h-3.5"></i> Add to Outline
+                        </button>
+                        <button onclick="openExternalScheme('${hiddifyScheme.replace(/'/g, "\\'")}', 'Opening Hiddify...')" class="py-2 px-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition">
+                            <i data-lucide="smartphone" class="w-3.5 h-3.5"></i> Add to Hiddify
+                        </button>
+                    </div>
                 ` : '';
 
-                const copyBtn = k.ssconfUrl ? `
-                    <button onclick="copyText('${k.ssconfUrl}')" class="p-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl transition" title="Copy ssconf Key">
-                        <i data-lucide="copy" class="w-4 h-4"></i>
-                    </button>
+                const adminActionRow = me.isAdmin ? `
+                    <div class="flex items-center gap-1.5 pt-1">
+                        <button onclick="copyText('${outlineScheme.replace(/'/g, "\\'")}', '📋 Copied Outline Key!')" class="flex-1 py-2 px-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition">
+                            <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copy Outline
+                        </button>
+                        <button onclick="copyText('${hiddifyUrl.replace(/'/g, "\\'")}', '📋 Copied Hiddify Link!')" class="flex-1 py-2 px-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition">
+                            <i data-lucide="link" class="w-3.5 h-3.5"></i> Copy Hiddify
+                        </button>
+                        <button onclick="openEditModal('${k.token}')" class="p-2 bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-600 rounded-xl transition" title="Edit">
+                            <i data-lucide="pencil" class="w-4 h-4"></i>
+                        </button>
+                        <button onclick="deleteKey('${k.token}')" class="p-2 bg-slate-100 hover:bg-red-50 text-slate-600 hover:text-red-600 rounded-xl transition" title="Delete">
+                            <i data-lucide="trash-2" class="w-4 h-4"></i>
+                        </button>
+                    </div>
                 ` : '';
 
                 return `
@@ -336,11 +377,8 @@ cat << 'HTML' > /var/www/html/mini/index.html
                         </div>
                     </div>
 
-                    <div class="flex items-center gap-1.5 pt-1">
-                        ${switchBtn}
-                        ${copyBtn}
-                        ${adminBtns}
-                    </div>
+                    ${userActionRow}
+                    ${adminActionRow}
                 </div>`;
             }).join('');
             lucide.createIcons();
@@ -352,45 +390,55 @@ cat << 'HTML' > /var/www/html/mini/index.html
                 box.innerHTML = `<div class="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center text-xs text-slate-400">No servers available.</div>`;
                 return;
             }
-            box.innerHTML = allServers.map(s => `
-                <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex items-center justify-between">
-                    <div class="flex items-center gap-3">
-                        <div class="w-10 h-10 rounded-xl ${s.online ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-500'} flex items-center justify-center">
+
+            const switchableKeys = allKeys.filter(k => k.canSwitch);
+
+            box.innerHTML = allServers.map(s => {
+                const canSwitchToThis = s.online && switchableKeys.some(k => k.serverIndex !== s.index);
+                const switchBtn = canSwitchToThis
+                    ? `<button onclick="openSwitchModalForServer(${s.index}, '${s.name.replace(/'/g, "\\'")}')" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-bold transition">Switch</button>`
+                    : '';
+
+                return `
+                <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <div class="w-10 h-10 rounded-xl shrink-0 ${s.online ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-500'} flex items-center justify-center">
                             <i data-lucide="server" class="w-5 h-5"></i>
                         </div>
-                        <div>
-                            <h4 class="text-sm font-bold text-slate-900">${s.name}</h4>
+                        <div class="min-w-0">
+                            <h4 class="text-sm font-bold text-slate-900 truncate">${s.name}</h4>
                             <p class="text-[11px] font-semibold ${s.online ? 'text-emerald-600' : 'text-red-500'}">
                                 ${s.online ? '● Online' : '● Offline'} ${me.isAdmin ? `· ${s.keyCount} keys` : ''}
                             </p>
                         </div>
                     </div>
-                    ${me.isAdmin ? `<span class="px-2 py-1 rounded-lg text-[10px] font-bold ${s.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}">${s.enabled ? 'SALES ON' : 'OFF'}</span>` : ''}
-                </div>
-            `).join('');
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        ${me.isAdmin ? `<span class="px-2 py-1 rounded-lg text-[10px] font-bold ${s.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}">${s.enabled ? 'SALES ON' : 'OFF'}</span>` : ''}
+                        ${switchBtn}
+                    </div>
+                </div>`;
+            }).join('');
             lucide.createIcons();
         }
 
-        function openSwitchModal(token) {
-            const k = allKeys.find(x => x.token === token);
-            if (!k) return;
-            activeSwitchToken = token;
+        function openSwitchModalForServer(targetIndex, targetName) {
+            const candidates = allKeys.filter(k => k.canSwitch && k.serverIndex !== targetIndex);
+            if (candidates.length === 0) return showToast('No switchable key for this server', true);
+
+            const k = candidates[0];
+            activeSwitchToken = k.token;
             document.getElementById('switch-key-name').textContent = k.name;
             document.getElementById('switch-current-srv').textContent = k.serverName;
             document.getElementById('switch-remaining-gb').textContent = k.limitBytes > 0 ? formatBytes(k.remainingBytes) : 'Unlimited';
 
-            const targets = allServers.filter(s => s.index !== k.serverIndex && s.online);
             const box = document.getElementById('switch-targets');
-            if (targets.length === 0) {
-                box.innerHTML = `<p class="text-xs text-slate-400 text-center py-4">No other online servers available.</p>`;
-            } else {
-                box.innerHTML = targets.map(s => `
-                    <button onclick="executeSwitch(${s.index}, '${s.name}')" class="w-full p-3 bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 rounded-xl flex items-center justify-between transition">
-                        <span class="text-sm font-bold text-slate-800">🖥️ ${s.name}</span>
-                        <span class="text-xs font-bold text-indigo-600">Switch →</span>
-                    </button>
-                `).join('');
-            }
+            box.innerHTML = candidates.map(item => `
+                <button onclick="executeSwitchToTarget('${item.token}', ${targetIndex}, '${targetName.replace(/'/g, "\\'")}')" class="w-full p-3 bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 rounded-xl flex items-center justify-between transition">
+                    <span class="text-xs font-bold text-slate-800 truncate">${item.name} (${item.serverName})</span>
+                    <span class="text-xs font-bold text-indigo-600 shrink-0">→ ${targetName}</span>
+                </button>
+            `).join('');
+
             document.getElementById('switch-modal').classList.remove('hidden');
             lucide.createIcons();
         }
@@ -400,14 +448,14 @@ cat << 'HTML' > /var/www/html/mini/index.html
             activeSwitchToken = null;
         }
 
-        async function executeSwitch(targetIndex, targetName) {
-            if (!activeSwitchToken) return;
+        async function executeSwitchToTarget(token, targetIndex, targetName) {
+            if (!token) return;
             if (!confirm(`Switch this key to ${targetName}?\nလက်ကျန် GB နှင့် လက်ကျန်ရက်အတိုင်း ပြောင်းပေးပါမည်။`)) return;
             try {
                 showToast('Switching server...');
                 const res = await apiFetch('/api/mini/switch-server', {
                     method: 'POST',
-                    body: JSON.stringify({ token: activeSwitchToken, targetServerIndex: targetIndex })
+                    body: JSON.stringify({ token, targetServerIndex: targetIndex })
                 });
                 closeSwitchModal();
                 showToast(`✅ Switched to ${res.serverName}!`);
@@ -469,14 +517,15 @@ cat << 'HTML' > /var/www/html/mini/index.html
             }
         }
 
-        function copyText(txt) {
+        function copyText(txt, msg = '📋 Copied!') {
+            if (!txt) return showToast('Link not available', true);
             if (navigator.clipboard && window.isSecureContext) {
-                navigator.clipboard.writeText(txt).then(() => showToast('📋 Copied ssconf:// Key!'));
+                navigator.clipboard.writeText(txt).then(() => showToast(msg));
             } else {
                 const ta = document.createElement('textarea');
                 ta.value = txt; document.body.appendChild(ta); ta.select();
                 document.execCommand('copy'); document.body.removeChild(ta);
-                showToast('📋 Copied ssconf:// Key!');
+                showToast(msg);
             }
         }
 
