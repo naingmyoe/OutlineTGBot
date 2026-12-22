@@ -1127,9 +1127,10 @@ async function startBot() {
             } catch (e) { return url; }
         }
 
-        function formatDualKeyMessage(headerHtml, outlineUrl, subUrl) {
+        function formatDualKeyMessage(headerHtml, outlineUrl, subUrl, ssconfUrl = "") {
+            const finalOutline = ssconfUrl || outlineUrl;
             let msg = `${headerHtml}\n\n`;
-            msg += `🔵 <b>Outline App အတွက် Key:</b>\n<code>${escapeHtml(outlineUrl)}</code>`;
+            msg += `🔵 <b>Outline App အတွက် Key:</b>\n<code>${escapeHtml(finalOutline)}</code>`;
             if (subUrl) {
                 msg += `\n\n🟣 <b>Hiddify App အတွက် Key (Data &amp; Days ပြရန်):</b>\n<code>${escapeHtml(subUrl)}</code>`;
             }
@@ -1377,10 +1378,11 @@ async function startBot() {
                             saveResellers();
 
                             let outlineUrl = `${formatAccessUrl(data.accessUrl)}#${encodeURIComponent(customerName)}`;
+                            let ssconfUrl = getSsconfUrl(data._serverUrl, data.id, customerName);
                             let subUrl = getHiddifySubUrl(data._serverUrl, data.id);
 
                             const header = `✅ <b>Key Created!</b>\n\n👤 Customer: ${escapeHtml(customerName)}\n🖥️ Server: ${escapeHtml(data._serverName)}\n📅 Expire: ${expireDate}\n💰 Cost: ${plan.price} Ks\n💰 Remaining: ${resellers[rIndex].balance} Ks`;
-                            bot.sendMessage(chatId, formatDualKeyMessage(header, outlineUrl, subUrl), {
+                            bot.sendMessage(chatId, formatDualKeyMessage(header, outlineUrl, subUrl, ssconfUrl), {
                                 parse_mode: 'HTML',
                                 reply_markup: { keyboard: getResellerMenu(rUsername, resellers[rIndex].balance), resize_keyboard: true }
                             });
@@ -1473,8 +1475,10 @@ async function startBot() {
                                 let cleanName = k.name.split('|')[0].replace(`(R-${rUser})`, '').trim();
                                 let expireDate = k.name.includes('|') ? k.name.split('|').pop().trim() : "Unknown";
                                 let outlineUrl = `${formatAccessUrl(k.accessUrl)}#${encodeURIComponent(cleanName)}`;
+                                let ssconfUrl = getSsconfUrl(k._serverUrl, k.id, cleanName);
+                                let finalOutline = ssconfUrl || outlineUrl;
                                 let subUrl = getHiddifySubUrl(k._serverUrl, k.id);
-                                txt += `👤 <b>${escapeHtml(cleanName)}</b> (${escapeHtml(k._serverName || 'Server')}) | 📅 ${escapeHtml(expireDate)}\n🔵 Outline: <code>${escapeHtml(outlineUrl)}</code>\n${subUrl ? `🟣 Hiddify: <code>${escapeHtml(subUrl)}</code>\n` : ''}\n`;
+                                txt += `👤 <b>${escapeHtml(cleanName)}</b> (${escapeHtml(k._serverName || 'Server')}) | 📅 ${escapeHtml(expireDate)}\n🔵 Outline: <code>${escapeHtml(finalOutline)}</code>\n${subUrl ? `🟣 Hiddify: <code>${escapeHtml(subUrl)}</code>\n` : ''}\n`;
                             });
                             await bot.sendMessage(chatId, txt, { parse_mode: 'HTML', disable_web_page_preview: true });
                         }
@@ -1521,10 +1525,11 @@ async function startBot() {
                         const { key, serverUrl, serverName } = res;
                         let cleanName = cleanDisplayName(key.name);
                         let outlineUrl = `${formatAccessUrl(key.accessUrl)}#${encodeURIComponent(cleanName)}`;
+                        let ssconfUrl = getSsconfUrl(serverUrl, key.id, cleanName);
                         let subUrl = getHiddifySubUrl(serverUrl, key.id);
 
                         const header = `🔑 <b>My Key (${escapeHtml(serverName)})</b>\n👤 Name: ${escapeHtml(cleanName)}`;
-                        await bot.sendMessage(chatId, formatDualKeyMessage(header, outlineUrl, subUrl), { parse_mode: 'HTML' });
+                        await bot.sendMessage(chatId, formatDualKeyMessage(header, outlineUrl, subUrl, ssconfUrl), { parse_mode: 'HTML' });
                     }
                 } catch (e) { bot.sendMessage(chatId, "⚠️ Server Error"); }
                 return;
@@ -1772,12 +1777,14 @@ async function startBot() {
                         claimedUsers.push(chatId);
                         fs.writeFileSync(CLAIM_FILE, JSON.stringify(claimedUsers));
 
-                        let outlineUrl = `${formatAccessUrl(createdData.accessUrl)}#${encodeURIComponent(cleanDisplayName(name))}`;
+                        let cleanN = cleanDisplayName(name);
+                        let outlineUrl = `${formatAccessUrl(createdData.accessUrl)}#${encodeURIComponent(cleanN)}`;
+                        let ssconfUrl = getSsconfUrl(createdData._serverUrl, createdData.id, cleanN);
                         let subUrl = getHiddifySubUrl(createdData._serverUrl, createdData.id);
 
                         bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
                         const header = `🎉 <b>Free Trial Created!</b>\n\n👤 Name: ${escapeHtml(userFullName)}\n🖥️ Server: ${escapeHtml(createdData._serverName)}\n📅 Duration: ${TRIAL_DAYS} Days\n📦 Data: ${TRIAL_GB} GB\n📅 Expire: ${expireDate}`;
-                        bot.sendMessage(chatId, formatDualKeyMessage(header, outlineUrl, subUrl), { parse_mode: 'HTML' });
+                        bot.sendMessage(chatId, formatDualKeyMessage(header, outlineUrl, subUrl, ssconfUrl), { parse_mode: 'HTML' });
                     } catch (e) {
                         bot.sendMessage(chatId, "❌ Error creating test key.");
                     } finally {
@@ -2292,11 +2299,13 @@ async function startBot() {
                             let finalName = `${name.replace(/\|/g, '').trim()} ${username ? '@' + username : ''} [ID:${buyerId}] | ${expireDate}`;
 
                             const createdData = await createKeyOnServer(targetServerIndex, finalName, limit);
-                            let outlineUrl = `${formatAccessUrl(createdData.accessUrl)}#${encodeURIComponent(cleanDisplayName(finalName))}`;
+                            let cleanN = cleanDisplayName(finalName);
+                            let outlineUrl = `${formatAccessUrl(createdData.accessUrl)}#${encodeURIComponent(cleanN)}`;
+                            let ssconfUrl = getSsconfUrl(createdData._serverUrl, createdData.id, cleanN);
                             let subUrl = getHiddifySubUrl(createdData._serverUrl, createdData.id);
 
                             const header = `🎉 <b>Purchase Success!</b>\n\n👤 Name: ${escapeHtml(name)}\n🖥️ Server: ${escapeHtml(createdData._serverName)}\n📅 Expire: ${expireDate}`;
-                            bot.sendMessage(buyerId, formatDualKeyMessage(header, outlineUrl, subUrl), { parse_mode: 'HTML' });
+                            bot.sendMessage(buyerId, formatDualKeyMessage(header, outlineUrl, subUrl, ssconfUrl), { parse_mode: 'HTML' });
                         } catch (e) {
                             userStates[buyerId] = orderSnapshot;
                             saveUserStates();
