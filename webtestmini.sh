@@ -1,3 +1,4 @@
+cat << 'WEBINSTALLER' > /root/webtest.sh
 #!/bin/bash
 
 GREEN='\033[0;32m'
@@ -5,7 +6,7 @@ YELLOW='\033[1;33m'
 RED='\033[0;31m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Web Panel Installer (Outline + Hiddify Dual Copy) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Web Panel Installer (Outline + Hiddify Dual Copy + Switch Server + Mini Web URL) ===${NC}"
 
 if [ "$EUID" -ne 0 ]; then
   echo -e "${RED}Please run as root${NC}"
@@ -363,14 +364,14 @@ cat << 'EOF' > /var/www/html/admin/index.html
                             </div>
                         </div>
 
-                        <!-- Hiddify Subscription Settings, Domain Mappings & Port -->
+                        <!-- Hiddify Subscription Settings, Mini Web URL, Domain Mappings & Port -->
                         <div class="space-y-6">
                             <div class="bg-white p-5 sm:p-6 rounded-2xl border border-purple-200/80 shadow-xs space-y-4">
                                 <h4 class="text-sm font-bold text-purple-900 flex items-center gap-2">
                                     <span class="p-2 bg-purple-50 text-purple-600 rounded-lg"><i data-lucide="smartphone" class="w-4 h-4"></i></span>
-                                    Hiddify Subscription Display Settings
+                                    Hiddify Subscription & Mini Web Settings
                                 </h4>
-                                <p class="text-xs text-slate-500">Hiddify App တွင် Data နှင့် ကျန်ရက်ပြသည့်အခါ အပေါ်ဆုံး၌ ပေါ်စေလိုသည့် ဆိုင်နာမည်နှင့် Link Domain ကို သတ်မှတ်ပါ။</p>
+                                <p class="text-xs text-slate-500">Hiddify App တွင် Data နှင့် ကျန်ရက်ပြသည့်အခါ အပေါ်ဆုံး၌ ပေါ်စေလိုသည့် ဆိုင်နာမည်၊ Link Domain နှင့် Mini Web App URL ကို သတ်မှတ်ပါ။</p>
                                 <div class="space-y-3">
                                     <div>
                                         <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Hiddify Profile Title (ဆိုင်နာမည်)</label>
@@ -379,6 +380,11 @@ cat << 'EOF' > /var/www/html/admin/index.html
                                     <div>
                                         <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Subscription Host / Domain (Optional)</label>
                                         <input type="text" id="conf-sub-domain" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono outline-none focus:bg-white focus:ring-2 focus:ring-purple-500" placeholder="အလွတ်ထားပါက VPS IP ကို အလိုအလျောက်သုံးမည်">
+                                    </div>
+                                    <div>
+                                        <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Mini Web App URL (Optional)</label>
+                                        <input type="text" id="conf-mini-app-url" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono outline-none focus:bg-white focus:ring-2 focus:ring-purple-500" placeholder="https://example.com/mini/">
+                                        <p class="text-[11px] text-slate-400 mt-1">* အလွတ်ထားပါက Subscription Domain ၏ /mini/ လမ်းကြောင်းကို အလိုအလျောက်သုံးပါမည်</p>
                                     </div>
                                 </div>
                             </div>
@@ -444,6 +450,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                                     <input type="text" id="btn-buy" class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm" placeholder="Buy Btn">
                                     <input type="text" id="btn-mykey" class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm" placeholder="My Key Btn">
                                     <input type="text" id="btn-info" class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm" placeholder="Info Btn">
+                                    <input type="text" id="btn-switch-server" class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm sm:col-span-2" placeholder="Switch Server Btn">
                                     <input type="text" id="btn-support" class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm" placeholder="Support Btn">
                                     <input type="text" id="btn-reseller" class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm" placeholder="Reseller Btn">
                                 </div>
@@ -635,7 +642,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
 
         const pageMeta = {
             dashboard: { title: 'Dashboard & Keys', subtitle: 'Monitor active keys, traffic usage, and node status', isSettings: false },
-            server:    { title: 'Servers & Security', subtitle: 'Manage Outline API endpoints, Hiddify profile settings, and domains', isSettings: true },
+            server:    { title: 'Servers & Security', subtitle: 'Manage Outline API endpoints, Hiddify profile settings, Mini Web URL, and domains', isSettings: true },
             bot:       { title: 'Telegram Bot Config', subtitle: 'Configure bot token, admin IDs, welcome messages, and menu buttons', isSettings: true },
             reseller:  { title: 'Reseller Management', subtitle: 'Manage reseller accounts, wallet balances, and wholesale plans', isSettings: true },
             plans:     { title: 'Shop, Plans & Payments', subtitle: 'Set customer VPN packages, payment wallets, and free trial rules', isSettings: true }
@@ -895,6 +902,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 if (config.panel_user) document.getElementById('sec-new-user').value = config.panel_user;
                 document.getElementById('conf-shop-title').value = config.shop_title || 'UK OUTLINE VPN';
                 document.getElementById('conf-sub-domain').value = config.sub_domain || '';
+                document.getElementById('conf-mini-app-url').value = config.mini_app_url || '';
 
                 try {
                     const offRes = await fetch(`${nodeApi}/offsets`);
@@ -932,6 +940,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 document.getElementById('btn-buy').value = btns.buy || "🛒 Buy Key (ဝယ်ယူရန်)";
                 document.getElementById('btn-mykey').value = btns.mykey || "🔑 My Key (မိမိ Key ရယူရန်)";
                 document.getElementById('btn-info').value = btns.info || "👤 Account Info (အကောင့်စစ်ရန်)";
+                document.getElementById('btn-switch-server').value = btns.switch_server || "🔄 Switch Server";
                 document.getElementById('btn-support').value = btns.support || "🆘 Support (ဆက်သွယ်ရန်)";
                 document.getElementById('btn-reseller').value = btns.reseller || "🤝 Reseller Login";
                 
@@ -1340,6 +1349,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 api_urls: serverList,
                 shop_title: document.getElementById('conf-shop-title').value.trim(),
                 sub_domain: document.getElementById('conf-sub-domain').value.trim(),
+                mini_app_url: document.getElementById('conf-mini-app-url').value.trim(),
                 bot_token: document.getElementById('conf-bot-token').value,
                 admin_id: document.getElementById('conf-tg-id').value,
                 admin_username: document.getElementById('conf-admin-user').value,
@@ -1353,6 +1363,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                     buy: document.getElementById('btn-buy').value,
                     mykey: document.getElementById('btn-mykey').value,
                     info: document.getElementById('btn-info').value,
+                    switch_server: document.getElementById('btn-switch-server').value,
                     support: document.getElementById('btn-support').value,
                     reseller: document.getElementById('btn-reseller').value,
                     resell_buy: document.getElementById('btn-resell-buy').value,
@@ -1526,27 +1537,28 @@ server {
     index index.html;
 
     location /api/ {
-        proxy_pass http://localhost:3000/api/;
+        proxy_pass http://127.0.0.1:3000/api/;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection 'upgrade';
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_cache_bypass $http_upgrade;
     }
 
     location /sub/ {
-        proxy_pass http://localhost:3000/sub/;
+        proxy_pass http://127.0.0.1:3000/sub/;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
     }
-    location /ssconf/ {
-    proxy_pass http://127.0.0.1:3000/ssconf/;
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-}
 
+    location /ssconf/ {
+        proxy_pass http://127.0.0.1:3000/ssconf/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
 
     location / {
         try_files $uri $uri/ =404;
@@ -1557,3 +1569,6 @@ systemctl restart nginx
 
 echo -e "${GREEN}=== STEP 2 COMPLETE! ===${NC}"
 echo -e "Panel URL: http://$(curl -s ifconfig.me)"
+WEBINSTALLER
+chmod +x /root/webtest.sh
+/root/webtest.sh
