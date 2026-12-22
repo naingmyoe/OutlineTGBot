@@ -6,7 +6,7 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Full Backend Installer (Outline + Hiddify Dual Key + Dynamic ssconf + Inline Mini Web Switch Server :8443 + Auth + Reseller + Backup/Restore) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Full Backend Installer (Outline + Dynamic ssconf + Dynamic Hiddify /sub/:token + Inline Mini Web Switch Server :8443 + Auth + Reseller + Backup/Restore) ===${NC}"
 
 if [ "$EUID" -ne 0 ]; then
   echo -e "${RED}Please run as root${NC}"
@@ -296,7 +296,7 @@ function makeSubToken(serverUrl, keyId) {
     return crypto.createHmac('sha256', SUB_SECRET).update(`${String(serverUrl).replace(/\/$/, '')}|${keyId}`).digest('hex').slice(0, 12);
 }
 
-// --- DYNAMIC SSCONF & MINI APP HELPERS (WITH :8443 PORT PRESERVED) ---
+// --- DYNAMIC SSCONF & HIDDIFY TOKEN MAP (AUTO-FOLLOWS SERVER SWITCH) ---
 function getOrCreateSsconfToken(serverUrl, keyId) {
     const cleanUrl = String(serverUrl).replace(/\/$/, '');
     const kId = String(keyId);
@@ -318,6 +318,16 @@ function getSsconfUrl(serverUrl, keyId, label = '') {
     const cleanHost = host.replace(/^https?:\/\//, '').replace(/\/$/, '');
     const tag = label ? '#' + encodeURIComponent(label) : '';
     return `ssconf://${cleanHost}/ssconf/${token}.json${tag}`;
+}
+
+function getHiddifySubUrl(serverUrl, keyId) {
+    let host = (config.sub_domain && config.sub_domain.trim()) ? config.sub_domain.trim() : (process.env.SERVER_IP || '');
+    if (!host) return '';
+    const token = getOrCreateSsconfToken(serverUrl, keyId);
+    const hasProto = host.startsWith('http://') || host.startsWith('https://');
+    const proto = hasProto ? '' : 'https://';
+    const cleanHost = host.replace(/\/$/, '');
+    return `${proto}${cleanHost}/sub/${token}`;
 }
 
 app.get('/ssconf/:token.json', async (req, res) => {
@@ -355,6 +365,92 @@ app.get('/ssconf/:token.json', async (req, res) => {
     }
 });
 
+// Shared helper to build Hiddify subscription response
+async function sendHiddifySubResponse(res, serverUrl, key) {
+    try {
+        const mRes = await axiosClient.get(`${serverUrl}/metrics/transfer`);
+        const rawUsage = (mRes.data.bytesTransferredByUserId || {})[key.id] || 0;
+        const rawLimit = key.dataLimit ? key.dataLimit.bytes : 0;
+        const { displayUsed, displayLimit } = getDisplayData(key.id, rawUsage, rawLimit);
+
+        let expireTimestamp = 0;
+        let cleanName = key.name || "VPN User";
+        if (cleanName.includes('|')) {
+            const parts = cleanName.split('|');
+            const dateStr = parts[parts.length - 1].trim();
+            if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+                expireTimestamp = Math.floor(moment.tz(dateStr + " 23:59:59", "YYYY-MM-DD HH:mm:ss", "Asia/Yangon").valueOf() / 1000);
+            }
+            cleanName = parts[0].replace(/\[ID:\d+\]/g, '').replace(/\(R-[^)]+\)/g, '').trim();
+        } else {
+            cleanName = cleanName.replace(/\[ID:\d+\]/g, '').replace(/\(R-[^)]+\)/g, '').trim();
+        }
+
+        let finalUrl = key.accessUrl;
+        try {
+            const urlObj = new URL(finalUrl);
+            const originalIp = urlObj.hostname;
+            if (config.domain_map && config.domain_map.length > 0) {
+                const mapping = config.domain_map.find(m => m.ip === originalIp);
+                if (mapping && mapping.domain) finalUrl = finalUrl.replace(originalIp, mapping.domain);
+            }
+        } catch (e) {}
+        finalUrl = `${finalUrl.split('#')[0]}#${encodeURIComponent(cleanName)}`;
+
+        const shopTitle = (config.shop_title && config.shop_title.trim()) ? config.shop_title.trim() : "UK OUTLINE VPN";
+        const profileTitle = Buffer.from(`${shopTitle} | ${cleanName}`).toString('base64');
+        const userInfo = `upload=0; download=${displayUsed}; total=${displayLimit}; expire=${expireTimestamp}`;
+
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader('Profile-Title', `base64:${profileTitle}`);
+        res.setHeader('Subscription-Userinfo', userInfo);
+        res.setHeader('Profile-Update-Interval', '1');
+        res.send(Buffer.from(finalUrl).toString('base64'));
+    } catch (e) {
+        res.status(500).send("Error generating subscription");
+    }
+}
+
+// --- NEW DYNAMIC HIDDIFY SUBSCRIPTION ENDPOINT (AUTO-FOLLOWS SERVER SWITCH) ---
+app.get('/sub/:token', async (req, res) => {
+    loadConfig();
+    const token = String(req.params.token);
+    const mapping = ssconfMap[token];
+    if (!mapping) return res.status(404).send("Subscription not found");
+
+    try {
+        const kRes = await axiosClient.get(`${mapping.serverUrl}/access-keys`);
+        const key = (kRes.data.accessKeys || []).find(k => String(k.id) === String(mapping.keyId));
+        if (!key) return res.status(404).send("Key not found");
+        return sendHiddifySubResponse(res, mapping.serverUrl, key);
+    } catch (e) {
+        res.status(500).send("Error loading dynamic subscription");
+    }
+});
+
+// --- LEGACY HIDDIFY SUBSCRIPTION ENDPOINT (BACKWARD COMPATIBLE) ---
+app.get('/sub/:srvIdx/:keyId', async (req, res) => {
+    loadConfig();
+    const srvIdx = parseInt(req.params.srvIdx, 10);
+    const subToken = String(req.params.keyId);
+    const servers = getServers();
+    const srv = servers[srvIdx];
+
+    if (!srv) return res.status(404).send("Server not found");
+
+    try {
+        const kRes = await axiosClient.get(`${srv.url}/access-keys`);
+        let key = (kRes.data.accessKeys || []).find(k => makeSubToken(srv.url, k.id) === subToken);
+        if (!key && config.sub_legacy_numeric !== false && /^\d+$/.test(subToken)) {
+            key = (kRes.data.accessKeys || []).find(k => String(k.id) === subToken);
+        }
+        if (!key) return res.status(404).send("Key not found");
+        return sendHiddifySubResponse(res, srv.url, key);
+    } catch (e) {
+        res.status(500).send("Error generating subscription");
+    }
+});
+
 async function switchKeyServer(token, targetServerIndex) {
     const mapping = ssconfMap[token];
     if (!mapping) throw new Error('Key mapping not found');
@@ -383,6 +479,7 @@ async function switchKeyServer(token, targetServerIndex) {
     const remainingBytes = displayLimit > 0 ? Math.max(1024, displayLimit - displayUsed) : 0;
     const newKey = await createKeyOnServer(targetServerIndex, oldKey.name, remainingBytes);
 
+    // Update the SAME token -> BOTH ssconf:// AND Hiddify /sub/:token automatically follow!
     ssconfMap[token] = { serverUrl: String(targetSrv.url).replace(/\/$/, ''), keyId: String(newKey.id) };
     saveSsconfMap();
 
@@ -488,7 +585,8 @@ app.get('/api/mini/keys', requireMiniAuth, async (req, res) => {
                     isExpired: !!isExpiredFlag,
                     isFull,
                     canSwitch: req.isAdmin || (!isTrial && !isBlocked && !isExpiredFlag && !isFull),
-                    ssconfUrl: getSsconfUrl(srv.url, k.id, cleanName)
+                    ssconfUrl: getSsconfUrl(srv.url, k.id, cleanName),
+                    subUrl: getHiddifySubUrl(srv.url, k.id)
                 });
             }
         } catch (e) {}
@@ -557,81 +655,6 @@ app.post('/api/mini/delete-key', requireMiniAuth, async (req, res) => {
         res.json({ success: true });
     } catch (e) {
         res.status(500).json({ error: e.message || 'Delete failed' });
-    }
-});
-
-// --- HIDDIFY SUB URL (WITH :8443 PORT PRESERVED) ---
-function getHiddifySubUrl(serverUrl, keyId) {
-    const servers = getServers();
-    const srvIdx = servers.findIndex(s => s.url === serverUrl);
-    let host = (config.sub_domain && config.sub_domain.trim()) ? config.sub_domain.trim() : (process.env.SERVER_IP || '');
-    if (srvIdx === -1 || !host) return '';
-    const hasProto = host.startsWith('http://') || host.startsWith('https://');
-    const proto = hasProto ? '' : 'https://';
-    const cleanHost = host.replace(/\/$/, '');
-    return `${proto}${cleanHost}/sub/${srvIdx}/${makeSubToken(serverUrl, keyId)}`;
-}
-
-// --- HIDDIFY SUBSCRIPTION ENDPOINT (PUBLIC FOR VPN CLIENTS) ---
-app.get('/sub/:srvIdx/:keyId', async (req, res) => {
-    loadConfig();
-    const srvIdx = parseInt(req.params.srvIdx, 10);
-    const subToken = String(req.params.keyId);
-    const servers = getServers();
-    const srv = servers[srvIdx];
-
-    if (!srv) return res.status(404).send("Server not found");
-
-    try {
-        const [kRes, mRes] = await Promise.all([
-            axiosClient.get(`${srv.url}/access-keys`),
-            axiosClient.get(`${srv.url}/metrics/transfer`)
-        ]);
-        let key = kRes.data.accessKeys.find(k => makeSubToken(srv.url, k.id) === subToken);
-        if (!key && config.sub_legacy_numeric !== false && /^\d+$/.test(subToken)) {
-            key = kRes.data.accessKeys.find(k => String(k.id) === subToken);
-        }
-        if (!key) return res.status(404).send("Key not found");
-
-        const rawUsage = mRes.data.bytesTransferredByUserId[key.id] || 0;
-        const rawLimit = key.dataLimit ? key.dataLimit.bytes : 0;
-        const { displayUsed, displayLimit } = getDisplayData(key.id, rawUsage, rawLimit);
-
-        let expireTimestamp = 0;
-        let cleanName = key.name || "VPN User";
-        if (cleanName.includes('|')) {
-            const parts = cleanName.split('|');
-            const dateStr = parts[parts.length - 1].trim();
-            if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
-                expireTimestamp = Math.floor(moment.tz(dateStr + " 23:59:59", "YYYY-MM-DD HH:mm:ss", "Asia/Yangon").valueOf() / 1000);
-            }
-            cleanName = parts[0].replace(/\[ID:\d+\]/g, '').replace(/\(R-[^)]+\)/g, '').trim();
-        } else {
-            cleanName = cleanName.replace(/\[ID:\d+\]/g, '').replace(/\(R-[^)]+\)/g, '').trim();
-        }
-
-        let finalUrl = key.accessUrl;
-        try {
-            const urlObj = new URL(finalUrl);
-            const originalIp = urlObj.hostname;
-            if (config.domain_map && config.domain_map.length > 0) {
-                const mapping = config.domain_map.find(m => m.ip === originalIp);
-                if (mapping && mapping.domain) finalUrl = finalUrl.replace(originalIp, mapping.domain);
-            }
-        } catch (e) {}
-        finalUrl = `${finalUrl.split('#')[0]}#${encodeURIComponent(cleanName)}`;
-
-        const shopTitle = (config.shop_title && config.shop_title.trim()) ? config.shop_title.trim() : "UK OUTLINE VPN";
-        const profileTitle = Buffer.from(`${shopTitle} | ${cleanName}`).toString('base64');
-        const userInfo = `upload=0; download=${displayUsed}; total=${displayLimit}; expire=${expireTimestamp}`;
-
-        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-        res.setHeader('Profile-Title', `base64:${profileTitle}`);
-        res.setHeader('Subscription-Userinfo', userInfo);
-        res.setHeader('Profile-Update-Interval', '1');
-        res.send(Buffer.from(finalUrl).toString('base64'));
-    } catch (e) {
-        res.status(500).send("Error generating subscription");
     }
 });
 
@@ -917,7 +940,7 @@ app.post('/api/change-port', requirePanelAuth, (req, res) => {
 });
 
 // Bind strictly to 127.0.0.1 so external traffic must go through Nginx
-app.listen(3000, '127.0.0.1', () => console.log('✅ Sync, Proxy, Hiddify Sub & Mini App Server running on 127.0.0.1:3000'));
+app.listen(3000, '127.0.0.1', () => console.log('✅ Sync, Proxy, Dynamic Hiddify Sub & Mini App Server running on 127.0.0.1:3000'));
 
 // --- BOT HELPER FUNCTIONS ---
 function escapeHtml(text) {
@@ -1134,7 +1157,7 @@ async function startBot() {
             let msg = `${headerHtml}\n\n`;
             msg += `🔵 <b>Outline App အတွက် Key:</b>\n<code>${escapeHtml(finalOutline)}</code>`;
             if (subUrl) {
-                msg += `\n\n🟣 <b>Hiddify App အတွက် Key (Data &amp; Days ပြရန်):</b>\n<code>${escapeHtml(subUrl)}</code>`;
+                msg += `\n\n🟣 <b>Hiddify App အတွက် Key (Auto Switch &amp; Data ပြရန်):</b>\n<code>${escapeHtml(subUrl)}</code>`;
             }
             return msg;
         }
@@ -1160,7 +1183,7 @@ async function startBot() {
             return `${proto}${cleanHost}/mini/`;
         }
 
-        // --- FIXED: Reply Keyboard sends plain button so clicking it triggers Inline web_app button (passes tg.initData!) ---
+        // --- Reply Keyboard sends plain button so clicking it triggers Inline web_app button (passes tg.initData!) ---
         function getMainMenu(userId) {
             let kb = []; let row1 = [];
             if (TRIAL_ENABLED) row1.push({ text: BTN.trial });
@@ -1367,7 +1390,7 @@ async function startBot() {
                     return;
                 }
 
-                // --- RESELLER CREATE KEY (OUTPUTS BOTH OUTLINE & HIDDIFY KEYS) ---
+                // --- RESELLER CREATE KEY (OUTPUTS BOTH OUTLINE & DYNAMIC HIDDIFY KEYS) ---
                 if (state.status === 'RESELLER_ENTER_NAME') {
                     const { plan, reseller: rUsername, serverIndex } = userStates[chatId];
                     if (!canSellOn(getServers()[serverIndex], chatId)) {
@@ -1566,7 +1589,7 @@ async function startBot() {
                 return;
             }
 
-            // --- MY KEY BUTTON (OUTPUTS BOTH OUTLINE & HIDDIFY KEYS) ---
+            // --- MY KEY BUTTON (OUTPUTS BOTH OUTLINE & DYNAMIC HIDDIFY KEYS) ---
             if (text === BTN.mykey) {
                 bot.sendMessage(chatId, "🔎 Searching your keys by Telegram ID...");
                 try {
@@ -1697,7 +1720,8 @@ async function startBot() {
                             all_users: allUsers,
                             usage_offsets: usageOffsets,
                             key_activity: keyActivity,
-                            sub_secret: SUB_SECRET
+                            sub_secret: SUB_SECRET,
+                            ssconf_map: ssconfMap
                         }
                     };
                     fs.writeFileSync(path.join(__dirname, 'pre_restore_backup.json'), JSON.stringify(preRestoreSnapshot, null, 2));
@@ -1741,6 +1765,11 @@ async function startBot() {
                 if (filesData.key_activity && typeof filesData.key_activity === 'object') {
                     keyActivity = filesData.key_activity;
                     saveActivity();
+                }
+
+                if (filesData.ssconf_map && typeof filesData.ssconf_map === 'object') {
+                    ssconfMap = filesData.ssconf_map;
+                    saveSsconfMap();
                 }
 
                 if (typeof filesData.sub_secret === 'string' && filesData.sub_secret.trim()) {
@@ -2018,7 +2047,8 @@ async function startBot() {
                                 all_users: allUsers,
                                 usage_offsets: usageOffsets,
                                 key_activity: keyActivity,
-                                sub_secret: SUB_SECRET
+                                sub_secret: SUB_SECRET,
+                                ssconf_map: ssconfMap
                             }
                         };
                         const tmpFile = path.join('/tmp', `vpn-shop-backup-${timestamp}.json`);
@@ -2681,7 +2711,7 @@ cd /root/vpn-shop
 NODE_OPTIONS="--dns-result-order=ipv4first" SERVER_IP="$SERVER_PUBLIC_IP" pm2 start bot.js --name "vpn-shop" --update-env
 pm2 save
 
-echo -e "${GREEN}=== STEP 1 COMPLETE (Backend, Hiddify Sub :8443, Dynamic ssconf :8443, Inline Mini Web Switch Server :8443 Running Securely) ===${NC}"
+echo -e "${GREEN}=== STEP 1 COMPLETE (Full Code: Dynamic ssconf://, Dynamic Hiddify /sub/:token, Inline Mini Web Switch Server :8443, Auth, Reseller, Backup/Restore, Guardian) ===${NC}"
 INSTALLER
 chmod +x /root/installtest.sh
 /root/installtest.sh
