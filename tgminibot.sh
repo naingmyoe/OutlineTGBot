@@ -90,18 +90,6 @@ cat << 'HTML' > /var/www/html/mini/index.html
             </div>
 
             <div id="keys-container" class="space-y-3"></div>
-        </section>
-
-        <!-- TAB 2: SERVERS -->
-        <section id="tab-servers" class="hidden space-y-3">
-            <div class="bg-indigo-50 border border-indigo-100 rounded-2xl p-3.5 text-xs text-indigo-800">
-                <p class="font-bold flex items-center gap-1.5">
-                    <i data-lucide="info" class="w-4 h-4"></i> Available Servers & Switch
-                </p>
-                <p class="mt-1 text-[11px] text-indigo-700/90">Server ပြောင်းလိုပါက ဤနေရာမှ Switch နှိပ်ပါ။ လက်ကျန် GB နှင့် လက်ကျန်ရက်အတိုင်း အလိုအလျောက် ပြောင်းပေးပါမည်။</p>
-            </div>
-            <div id="servers-container" class="space-y-2.5"></div>
-        </section>
 
         <!-- PLAY STORE DOWNLOAD LINKS -->
         <section class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-2.5">
@@ -118,6 +106,19 @@ cat << 'HTML' > /var/www/html/mini/index.html
                     <span>Download Hiddify</span>
                 </a>
             </div>
+        </section>
+
+        </section>
+
+        <!-- TAB 2: SERVERS -->
+        <section id="tab-servers" class="hidden space-y-3">
+            <div class="bg-indigo-50 border border-indigo-100 rounded-2xl p-3.5 text-xs text-indigo-800">
+                <p class="font-bold flex items-center gap-1.5">
+                    <i data-lucide="info" class="w-4 h-4"></i> Available Servers & Switch
+                </p>
+                <p class="mt-1 text-[11px] text-indigo-700/90">Server ပြောင်းလိုပါက ဤနေရာမှ Switch နှိပ်ပါ။ လက်ကျန် GB နှင့် လက်ကျန်ရက်အတိုင်း အလိုအလျောက် ပြောင်းပေးပါမည်။</p>
+            </div>
+            <div id="servers-container" class="space-y-2.5"></div>
         </section>
 
     </main>
@@ -224,14 +225,36 @@ cat << 'HTML' > /var/www/html/mini/index.html
             return `${window.location.origin}/sub/${k.serverIndex}/${k.id}`;
         }
 
-        function openExternalScheme(url, fallbackLabel) {
-            if (!url) return showToast('Link not available', true);
-            if (tg && typeof tg.openLink === 'function') {
-                tg.openLink(url);
-            } else {
-                window.location.href = url;
+        function esc(v) {
+            return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        }
+
+        // Telegram WebView က ss:// hiddify:// ကို တိုက်ရိုက်မဖွင့်နိုင်လို့ browser မှာ open.html ကနေဖွင့်ပါတယ်
+        function openInApp(scheme) {
+            const page = `${window.location.origin}/mini/open.html#u=${encodeURIComponent(scheme)}`;
+            if (tg && tg.initData) tg.openLink(page);
+            else window.location.href = page;
+        }
+
+        function keyAction(i, action) {
+            const k = allKeys[i];
+            if (!k) return;
+            const outline = k.ssconfUrl || '';
+            const hiddify = new URL(getHiddifyUrl(k), window.location.origin).href;
+            if (action === 'copy-outline') return copyText(outline, '📋 Copied Outline Key!');
+            if (action === 'copy-hiddify') return copyText(hiddify, '📋 Copied Hiddify Link!');
+            if (action === 'add-outline') {
+                if (!outline) return showToast('Link not available', true);
+                return openInApp(outline);
             }
-            showToast(fallbackLabel || 'Opening app...');
+            openInApp(`hiddify://import/${hiddify}#${encodeURIComponent(k.name || 'VPN')}`);
+        }
+
+        function daysLeft(date) {
+            const end = new Date(`${date}T23:59:59`);
+            if (isNaN(end)) return '';
+            const d = Math.floor((end - Date.now()) / 86400000);
+            return d < 0 ? 'ကုန်ပြီ' : d === 0 ? 'ဒီနေ့ကုန်မည်' : `${d} ရက်ကျန်`;
         }
 
         async function apiFetch(path, options = {}) {
@@ -309,77 +332,68 @@ cat << 'HTML' > /var/www/html/mini/index.html
             }
 
             box.innerHTML = filtered.map(k => {
-                const limitStr = k.limitBytes > 0 ? formatBytes(k.limitBytes) : 'Unlimited';
-                const pct = k.limitBytes > 0 ? Math.min(100, (k.usedBytes / k.limitBytes) * 100) : 10;
-                const hiddifyUrl = getHiddifyUrl(k);
-                const hiddifyScheme = `hiddify://install-sub?url=${encodeURIComponent(hiddifyUrl)}`;
-                const outlineScheme = k.ssconfUrl || '';
+                const i = allKeys.indexOf(k);
+                const unlimited = !(k.limitBytes > 0);
+                const used = k.usedBytes || 0;
+                const pct = unlimited ? 0 : Math.min(100, (used / k.limitBytes) * 100);
+                const [status, tone] = k.isBlocked ? ['Blocked', 'bg-red-100 text-red-700']
+                    : k.isExpired ? ['Expired', 'bg-amber-100 text-amber-700']
+                    : k.isFull ? ['Data Full', 'bg-red-100 text-red-700']
+                    : k.isTrial ? ['Trial', 'bg-sky-100 text-sky-700']
+                    : ['Active', 'bg-emerald-100 text-emerald-700'];
+                const bar = pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-indigo-600';
+                const btn = (action, icon, label, color) => `
+                    <button onclick="keyAction(${i}, '${action}')" class="py-2.5 px-2 ${color} rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition">
+                        <i data-lucide="${icon}" class="w-3.5 h-3.5"></i> ${label}
+                    </button>`;
 
-                const statusBadge = k.isBlocked
-                    ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-100 text-red-700">Blocked</span>`
-                    : k.isExpired
-                    ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-700">Expired</span>`
-                    : k.isFull
-                    ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-100 text-red-700">Data Full</span>`
-                    : k.isTrial
-                    ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-100 text-sky-700">Trial</span>`
-                    : `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-700">Active</span>`;
-
-                const userActionRow = !me.isAdmin ? `
-                    <div class="grid grid-cols-2 gap-1.5 pt-1">
-                        <button onclick="openExternalScheme('${outlineScheme.replace(/'/g, "\\'")}', 'Opening Outline...')" class="py-2 px-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition">
-                            <i data-lucide="shield-plus" class="w-3.5 h-3.5"></i> Add to Outline
-                        </button>
-                        <button onclick="openExternalScheme('${hiddifyScheme.replace(/'/g, "\\'")}', 'Opening Hiddify...')" class="py-2 px-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition">
-                            <i data-lucide="smartphone" class="w-3.5 h-3.5"></i> Add to Hiddify
-                        </button>
-                    </div>
-                ` : '';
-
-                const adminActionRow = me.isAdmin ? `
-                    <div class="flex items-center gap-1.5 pt-1">
-                        <button onclick="copyText('${outlineScheme.replace(/'/g, "\\'")}', '📋 Copied Outline Key!')" class="flex-1 py-2 px-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition">
-                            <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copy Outline
-                        </button>
-                        <button onclick="copyText('${hiddifyUrl.replace(/'/g, "\\'")}', '📋 Copied Hiddify Link!')" class="flex-1 py-2 px-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition">
-                            <i data-lucide="link" class="w-3.5 h-3.5"></i> Copy Hiddify
-                        </button>
-                        <button onclick="openEditModal('${k.token}')" class="p-2 bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-600 rounded-xl transition" title="Edit">
-                            <i data-lucide="pencil" class="w-4 h-4"></i>
-                        </button>
-                        <button onclick="deleteKey('${k.token}')" class="p-2 bg-slate-100 hover:bg-red-50 text-slate-600 hover:text-red-600 rounded-xl transition" title="Delete">
-                            <i data-lucide="trash-2" class="w-4 h-4"></i>
-                        </button>
-                    </div>
-                ` : '';
+                const adminRow = me.isAdmin ? `
+                    <div class="grid grid-cols-2 gap-2 border-t border-slate-100 pt-3">
+                        <button onclick="openEditModal('${k.token}')" class="py-2 bg-slate-100 text-slate-700 rounded-xl text-[11px] font-bold">Edit</button>
+                        <button onclick="deleteKey('${k.token}')" class="py-2 bg-red-50 text-red-600 rounded-xl text-[11px] font-bold">Delete</button>
+                    </div>` : '';
 
                 return `
-                <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-3">
+                <article class="bg-white rounded-2xl p-4 border border-slate-200 space-y-3">
                     <div class="flex items-start justify-between gap-2">
                         <div class="min-w-0">
-                            <h3 class="text-sm font-bold text-slate-900 truncate">${k.name || 'VPN User'}</h3>
-                            <div class="flex flex-wrap items-center gap-1.5 mt-1">
-                                ${statusBadge}
-                                <span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-600">🖥️ ${k.serverName}</span>
-                                ${k.expireDate ? `<span class="text-[10px] font-medium text-slate-500">📅 ${k.expireDate}</span>` : ''}
-                            </div>
+                            <h3 class="text-sm font-bold text-slate-900 truncate">${esc(k.name || 'VPN User')}</h3>
+                            <p class="text-[10px] text-slate-400">#${esc(k.id)}</p>
                         </div>
-                        <span class="text-[10px] font-mono text-slate-400 shrink-0">#${k.id}</span>
+                        <span class="px-2.5 py-1 rounded-lg text-[10px] font-bold shrink-0 ${tone}">${status}</span>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-2">
+                        <div class="bg-slate-50 rounded-xl p-2.5 min-w-0">
+                            <p class="text-[10px] text-slate-500">Server</p>
+                            <p class="text-xs font-bold text-slate-800 truncate">${esc(k.serverName)}</p>
+                        </div>
+                        <div class="bg-slate-50 rounded-xl p-2.5 min-w-0">
+                            <p class="text-[10px] text-slate-500">Expire</p>
+                            <p class="text-xs font-bold text-slate-800">${k.expireDate ? esc(k.expireDate) : 'No expiry'}</p>
+                            <p class="text-[10px] text-slate-500">${k.expireDate ? daysLeft(k.expireDate) : ''}</p>
+                        </div>
                     </div>
 
                     <div>
-                        <div class="flex justify-between text-[11px] font-semibold text-slate-500 mb-1">
-                            <span>Used: ${formatBytes(k.usedBytes)}</span>
-                            <span>Limit: ${limitStr}</span>
+                        <div class="flex justify-between text-[11px] font-semibold mb-1">
+                            <span class="text-slate-700">Data ${formatBytes(used)} / ${unlimited ? 'Unlimited' : formatBytes(k.limitBytes)}</span>
+                            <span class="text-slate-500">${unlimited ? '∞' : pct.toFixed(0) + '%'}</span>
                         </div>
-                        <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                            <div class="h-full ${pct > 90 ? 'bg-amber-500' : 'bg-indigo-600'} rounded-full" style="width:${pct}%"></div>
+                        <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                            <div class="h-full ${bar} rounded-full" style="width:${pct}%"></div>
                         </div>
+                        ${unlimited ? '' : `<p class="text-[10px] text-slate-500 mt-1">လက်ကျန် ${formatBytes(Math.max(0, k.limitBytes - used))}</p>`}
                     </div>
 
-                    ${userActionRow}
-                    ${adminActionRow}
-                </div>`;
+                    <div class="grid grid-cols-2 gap-2">
+                        ${btn('add-outline', 'shield-plus', 'Add to Outline', 'bg-slate-900 text-white')}
+                        ${btn('add-hiddify', 'smartphone', 'Add to Hiddify', 'bg-purple-600 text-white')}
+                        ${btn('copy-outline', 'copy', 'Copy Outline', 'bg-slate-100 text-slate-800')}
+                        ${btn('copy-hiddify', 'copy', 'Copy Hiddify', 'bg-purple-50 text-purple-700')}
+                    </div>
+                    ${adminRow}
+                </article>`;
             }).join('');
             lucide.createIcons();
         }
@@ -534,6 +548,42 @@ cat << 'HTML' > /var/www/html/mini/index.html
 </body>
 </html>
 HTML
+
+cat << 'OPEN' > /var/www/html/mini/open.html
+<!DOCTYPE html>
+<html lang="my">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Open VPN App</title>
+<style>
+body{font-family:sans-serif;background:#f8fafc;color:#0f172a;text-align:center;padding:48px 20px}
+a,button{display:block;width:100%;max-width:320px;margin:12px auto;padding:14px;border:0;border-radius:12px;font-size:15px;font-weight:700;text-decoration:none}
+a{background:#4f46e5;color:#fff}
+button{background:#e2e8f0;color:#0f172a}
+</style>
+</head>
+<body>
+<h3 id="title">VPN App ဖွင့်နေပါသည်...</h3>
+<p>အလိုအလျောက်မပွင့်ပါက အောက်ကခလုတ်ကိုနှိပ်ပါ</p>
+<a id="open">App ဖွင့်မည်</a>
+<button id="copy">Link ကို Copy ကူးမည်</button>
+<script>
+const u = new URLSearchParams(location.hash.slice(1)).get('u') || '';
+if (/^(ss|ssconf|hiddify):\/\//i.test(u)) {
+    document.getElementById('open').href = u;
+    document.getElementById('copy').onclick = e => {
+        const text = u.replace(/^hiddify:\/\/import\//i, '');
+        navigator.clipboard.writeText(text).then(() => e.target.textContent = 'Copy ကူးပြီးပါပြီ');
+    };
+    setTimeout(() => location.href = u, 300);
+} else {
+    document.getElementById('title').textContent = 'Link မမှန်ပါ။ Mini App ကနေ ပြန်နှိပ်ပါ';
+}
+</script>
+</body>
+</html>
+OPEN
 
 echo -e "${GREEN}=== MINI APP INSTALLED! ===${NC}"
 echo -e "Mini App URL: https://key.outlinevpn.dpdns.org:8443/mini/"
