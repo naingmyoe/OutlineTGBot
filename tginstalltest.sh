@@ -6,15 +6,266 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
-echo -e "${GREEN}=== VPN Shop Full Backend Installer (Outline + Dynamic ssconf + Dynamic Hiddify /sub/:token + Inline Mini Web Switch Server :8443 + Auth + Reseller + Backup/Restore) ===${NC}"
+echo -e "${GREEN}=== VPN Shop Full Backend Installer (Outline + Dynamic ssconf + Dynamic Hiddify /sub/:token + Inline Mini Web Switch Server + Auth + Reseller + Backup/Restore) ===${NC}"
 
 if [ "$EUID" -ne 0 ]; then
   echo -e "${RED}Please run as root${NC}"
   exit 1
 fi
 
+
+# ============ VPN SHOP MAIN SETUP (Domain / Port / Nginx / SSL) ============
+CONF_DIR=/etc/vpnshop
+CONF_FILE=$CONF_DIR/vpnshop.env
+die() { echo -e "${RED}ERROR: $1${NC}"; exit 1; }
+
+# Re-run: reuse saved answers. Delete $CONF_FILE to be asked again.
+if [ -f "$CONF_FILE" ]; then
+    . "$CONF_FILE"
+    echo -e "${YELLOW}Using saved settings from $CONF_FILE${NC}"
+fi
+
+ask_domain() { # VAR "label"
+    local val="${!1}"
+    while ! [[ "$val" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]]; do
+        read -r -p "$2: " val < /dev/tty || die "No terminal for input"
+        val=$(echo "$val" | tr 'A-Z' 'a-z' | sed -E 's#^https?://##; s#/.*$##; s#[[:space:]]##g')
+    done
+    printf -v "$1" '%s' "$val"
+}
+valid_port() { [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 65535 ]; }
+
+ask_domain MAIN_DOMAIN "1) Main Website Domain (e.g. example.com)"
+ask_domain KEY_DOMAIN  "2) Mini Web + Outline Key Domain (e.g. key.example.com)"
+ask_domain API_DOMAIN  "3) Backend API Domain (e.g. api.example.com)"
+[ "$MAIN_DOMAIN" != "$KEY_DOMAIN" ] && [ "$MAIN_DOMAIN" != "$API_DOMAIN" ] && [ "$KEY_DOMAIN" != "$API_DOMAIN" ] \
+    || die "Domain 3 ခုလုံး မတူရပါ"
+
+APP_PORT=${APP_PORT:-3000}
+SSH_PORTS=$( (sshd -T 2>/dev/null | awk '$1=="port"{print $2}'; echo "${SSH_CONNECTION:-}" | awk '{print $4}') | grep -E '^[0-9]+$' | sort -u | tr '\n' ' ')
+SSH_PORTS=${SSH_PORTS:-22}
+
+port_reserved() { # port
+    [ "$1" = 80 ] && return 0
+    [ "$1" = "$APP_PORT" ] && return 0
+    [[ " $SSH_PORTS " == *" $1 "* ]] && return 0
+    return 1
+}
+while ! valid_port "$HTTPS_PORT" || port_reserved "$HTTPS_PORT"; do
+    read -r -p "4) Nginx HTTPS Port (443 / 8443 / 9443 / custom): " HTTPS_PORT < /dev/tty || die "No terminal for input"
+done
+
+# Outline ports are only used to open the firewall. Nginx never listens on them.
+ask_outline() { # VAR "label"
+    [ -n "${!1+x}" ] && return
+    local val
+    while true; do
+        read -r -p "$2 (Enter = ကျော်မည်): " val < /dev/tty || die "No terminal for input"
+        [ -z "$val" ] && break
+        valid_port "$val" && [ "$val" != "$HTTPS_PORT" ] && ! port_reserved "$val" && break
+        echo "Port မှားနေသည် သို့မဟုတ် Nginx/SSH/App Port နှင့် တိုက်နေသည်"
+    done
+    printf -v "$1" '%s' "$val"
+}
+ask_outline OUTLINE_KEY_PORT "5) Outline Access Key Port (ဤ VPS တွင် Outline ရှိမှ)"
+ask_outline OUTLINE_API_PORT "6) Outline Management API Port (ဤ VPS တွင် Outline ရှိမှ)"
+if [ -z "${LE_EMAIL+x}" ]; then read -r -p "7) Let's Encrypt Email (Enter = ကျော်မည်): " LE_EMAIL < /dev/tty; fi
+
+echo -e "${YELLOW}Installing packages...${NC}"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y || die "apt update failed"
+apt-get install -y curl ca-certificates gnupg nginx certbot ufw || die "apt install failed"
+if ! command -v node >/dev/null || [ "$(node -p 'process.versions.node.split(".")[0]')" -lt 18 ]; then
+    curl -fsSL https://deb.nodesource.com/setup_22.x | bash - || die "NodeSource setup failed"
+    apt-get install -y nodejs || die "Node.js install failed"
+fi
+command -v pm2 >/dev/null || npm install -g pm2 || die "pm2 install failed"
+
+if ss -lntpH "( sport = :$HTTPS_PORT )" | grep -v nginx | grep -q .; then
+    die "Port $HTTPS_PORT ကို အခြား Program သုံးနေပါသည်"
+fi
+
+SERVER_IP=$(curl -4 -s --max-time 10 ifconfig.me)
+for d in "$MAIN_DOMAIN" "$KEY_DOMAIN" "$API_DOMAIN"; do
+    ips=$(getent ahostsv4 "$d" | awk '{print $1}' | sort -u | tr '\n' ' ')
+    if [[ " $ips " != *" $SERVER_IP "* ]]; then
+        echo -e "${YELLOW}WARNING: $d -> ${ips:-DNS မရှိ} (VPS IP: $SERVER_IP)${NC}"
+        read -r -p "ဆက်လုပ်မလား? (y/N): " yn < /dev/tty
+        [[ "$yn" =~ ^[Yy]$ ]] || die "DNS A record ကို ပြင်ပြီး ပြန် run ပါ"
+    fi
+done
+
+mkdir -p $CONF_DIR /var/www/html/admin /var/www/html/mini /var/www/letsencrypt
+cat > $CONF_FILE <<CONF
+MAIN_DOMAIN="$MAIN_DOMAIN"
+KEY_DOMAIN="$KEY_DOMAIN"
+API_DOMAIN="$API_DOMAIN"
+HTTPS_PORT="$HTTPS_PORT"
+APP_PORT="$APP_PORT"
+SSH_PORTS="$SSH_PORTS"
+OUTLINE_KEY_PORT="$OUTLINE_KEY_PORT"
+OUTLINE_API_PORT="$OUTLINE_API_PORT"
+LE_EMAIL="$LE_EMAIL"
+SERVER_IP="$SERVER_IP"
+CONF
+chmod 600 $CONF_FILE
+
+echo -e "${YELLOW}Firewall...${NC}"
+for p in $SSH_PORTS; do ufw allow $p/tcp || die "ufw failed"; done
+ufw allow 80/tcp
+ufw allow $HTTPS_PORT/tcp
+[ -n "$OUTLINE_KEY_PORT" ] && { ufw allow $OUTLINE_KEY_PORT/tcp; ufw allow $OUTLINE_KEY_PORT/udp; }
+[ -n "$OUTLINE_API_PORT" ] && ufw allow $OUTLINE_API_PORT/tcp
+ufw --force enable || die "ufw enable failed"
+
+# ---------- Nginx generator (also used by Web/Mini installers and Panel port change) ----------
+cat > /usr/local/bin/vpnshop-nginx <<'NGXGEN'
+#!/bin/bash
+# usage: vpnshop-nginx [--http-only] [--port N]
+CONF_FILE=/etc/vpnshop/vpnshop.env
+. $CONF_FILE || exit 1
+HTTP_ONLY=0; NEW_PORT=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --http-only) HTTP_ONLY=1 ;;
+        --port) NEW_PORT="$2"; shift ;;
+    esac
+    shift
+done
+OLD_PORT=$HTTPS_PORT
+if [ -n "$NEW_PORT" ]; then
+    [[ "$NEW_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$NEW_PORT" -le 65535 ] || { echo "Invalid port" >&2; exit 2; }
+    for p in 80 $APP_PORT $SSH_PORTS $OUTLINE_KEY_PORT $OUTLINE_API_PORT; do
+        [ "$NEW_PORT" = "$p" ] && { echo "Port $p is reserved" >&2; exit 2; }
+    done
+    if ss -lntpH "( sport = :$NEW_PORT )" | grep -v nginx | grep -q .; then echo "Port in use" >&2; exit 2; fi
+    HTTPS_PORT=$NEW_PORT
+fi
+SUFFIX=""; [ "$HTTPS_PORT" != 443 ] && SUFFIX=":$HTTPS_PORT"
+V6=0; [ -s /proc/net/if_inet6 ] && V6=1
+SITES=/etc/nginx/sites-available
+BACKUP=$(mktemp -d)
+cp $SITES/vpnshop-* $BACKUP/ 2>/dev/null
+
+proxy() { # location
+    cat <<VHOST
+    location $1 {
+        proxy_pass http://127.0.0.1:$APP_PORT$1;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+VHOST
+}
+body() { # main|key|api
+    echo "    client_max_body_size 5m;"
+    proxy /api/
+    case "$1" in
+        main)
+            echo "    root /var/www/html;"
+            echo "    index index.html;"
+            echo "    location = / { return 302 /admin/; }"
+            echo "    location /admin/ { try_files \$uri \$uri/ /admin/index.html; }"
+            echo "    location / { return 404; }" ;;
+        key)
+            proxy /sub/
+            proxy /ssconf/
+            echo "    root /var/www/html;"
+            echo "    index index.html;"
+            echo "    location /mini/ { try_files \$uri \$uri/ /mini/index.html; }"
+            echo "    location / { return 404; }" ;;
+        api)
+            proxy /sub/
+            proxy /ssconf/
+            echo "    location / { return 404; }" ;;
+    esac
+}
+vhost() { # name domain
+    {
+        echo "server {"
+        echo "    listen 80;"
+        [ $V6 = 1 ] && echo "    listen [::]:80;"
+        echo "    server_name $2;"
+        echo "    location ^~ /.well-known/acme-challenge/ { root /var/www/letsencrypt; }"
+        echo "    location / { return 301 https://$2$SUFFIX\$request_uri; }"
+        echo "}"
+        if [ $HTTP_ONLY = 0 ]; then
+            echo "server {"
+            echo "    listen $HTTPS_PORT ssl;"
+            [ $V6 = 1 ] && echo "    listen [::]:$HTTPS_PORT ssl;"
+            echo "    server_name $2;"
+            echo "    ssl_certificate /etc/letsencrypt/live/$2/fullchain.pem;"
+            echo "    ssl_certificate_key /etc/letsencrypt/live/$2/privkey.pem;"
+            echo "    ssl_protocols TLSv1.2 TLSv1.3;"
+            echo "    error_page 497 https://$2$SUFFIX\$request_uri;"
+            body $1
+            echo "}"
+        fi
+    } > $SITES/vpnshop-$1
+    ln -sf $SITES/vpnshop-$1 /etc/nginx/sites-enabled/vpnshop-$1
+}
+
+rm -f /etc/nginx/sites-enabled/default
+vhost main $MAIN_DOMAIN
+vhost key $KEY_DOMAIN
+vhost api $API_DOMAIN
+
+if ! nginx -t; then
+    cp $BACKUP/vpnshop-* $SITES/ 2>/dev/null
+    rm -rf $BACKUP
+    echo "Nginx config test failed, restored previous config" >&2
+    exit 1
+fi
+rm -rf $BACKUP
+[ "$HTTPS_PORT" != "$OLD_PORT" ] && ufw allow $HTTPS_PORT/tcp
+systemctl reload nginx || systemctl restart nginx || exit 1
+if [ "$HTTPS_PORT" != "$OLD_PORT" ]; then
+    sed -i "s/^HTTPS_PORT=.*/HTTPS_PORT=\"$HTTPS_PORT\"/" $CONF_FILE
+    ufw delete allow $OLD_PORT/tcp
+fi
+NGXGEN
+chmod 755 /usr/local/bin/vpnshop-nginx
+
+echo -e "${YELLOW}Nginx + SSL...${NC}"
+systemctl enable --now nginx || die "nginx start failed"
+NEED_CERT=0
+for d in "$MAIN_DOMAIN" "$KEY_DOMAIN" "$API_DOMAIN"; do [ -f /etc/letsencrypt/live/$d/fullchain.pem ] || NEED_CERT=1; done
+[ $NEED_CERT = 1 ] && { /usr/local/bin/vpnshop-nginx --http-only || die "nginx HTTP config failed"; }
+if [ -n "$LE_EMAIL" ]; then LE_ACC=(-m "$LE_EMAIL"); else LE_ACC=(--register-unsafely-without-email); fi
+for d in "$MAIN_DOMAIN" "$KEY_DOMAIN" "$API_DOMAIN"; do
+    certbot certonly --webroot -w /var/www/letsencrypt -d "$d" --cert-name "$d" \
+        --non-interactive --agree-tos --keep-until-expiring "${LE_ACC[@]}" \
+        || die "SSL failed: $d (DNS နှင့် Port 80 ကို စစ်ပါ)"
+done
+/usr/local/bin/vpnshop-nginx || die "nginx HTTPS config failed"
+
+mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+printf '#!/bin/sh\nsystemctl reload nginx\n' > /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
+chmod 755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
+systemctl enable --now certbot.timer || die "certbot.timer enable failed"
+certbot renew --dry-run || echo -e "${RED}WARNING: Renewal test failed. 'certbot renew --dry-run' ကို ပြန်စစ်ပါ${NC}"
+
+# ============ BACKEND APPLICATION ============
 mkdir -p /root/vpn-shop
-SERVER_PUBLIC_IP=$(curl -4 -s ifconfig.me || curl -s ifconfig.me)
+cd /root/vpn-shop || die "cannot enter /root/vpn-shop"
+[ -f package.json ] || npm init -y >/dev/null
+npm install express@4 cors body-parser@1 node-telegram-bot-api@0.66 axios@1 moment-timezone || die "npm install failed"
+
+# Seed config.json with the shared domains/port (other saved settings are kept)
+node - "$KEY_DOMAIN" "$HTTPS_PORT" <<'SEED' || die "config.json setup failed"
+const fs = require('fs');
+const [domain, port] = process.argv.slice(2);
+const file = '/root/vpn-shop/config.json';
+const c = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+const host = port === '443' ? domain : `${domain}:${port}`;
+c.sub_domain = host;
+c.mini_app_url = `https://${host}/mini/`;
+c.panel_port = Number(port);
+fs.writeFileSync(file, JSON.stringify(c, null, 4), { mode: 0o600 });
+SEED
+SERVER_PUBLIC_IP=${SERVER_IP:-$(curl -s ifconfig.me)}
 
 if command -v pm2 &> /dev/null; then
     pm2 stop vpn-shop 2>/dev/null || true
@@ -45,7 +296,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const moment = require('moment-timezone');
-const { exec } = require('child_process');
+const { execFile } = require('child_process');
 
 // --- SINGLE INSTANCE PID LOCK (PREVENTS DUPLICATE BOT POLLING / 409 CONFLICT) ---
 const LOCK_FILE = path.join(__dirname, 'bot.lock');
@@ -893,6 +1144,29 @@ app.get('/api/config', requirePanelAuth, (req, res) => {
     res.json({ ...config, resellers, server_ip: process.env.SERVER_IP || '' });
 });
 
+// --- SHARED INSTALLER CONFIG (/etc/vpnshop/vpnshop.env) ---
+function readShared() {
+    const out = {};
+    try {
+        fs.readFileSync('/etc/vpnshop/vpnshop.env', 'utf8').split('\n').forEach(line => {
+            const m = line.match(/^([A-Z_]+)="(.*)"$/);
+            if (m) out[m[1]] = m[2];
+        });
+    } catch (e) {}
+    return out;
+}
+// Keep panel_port and links on the key domain in step with the live Nginx port
+function syncSharedPort() {
+    const shared = readShared();
+    if (!shared.HTTPS_PORT || !shared.KEY_DOMAIN) return;
+    const host = shared.HTTPS_PORT === '443' ? shared.KEY_DOMAIN : `${shared.KEY_DOMAIN}:${shared.HTTPS_PORT}`;
+    const pattern = new RegExp(`^(https?://)?${shared.KEY_DOMAIN.replace(/\./g, '\\.')}(:\\d+)?(?=/|$)`, 'i');
+    for (const field of ['sub_domain', 'mini_app_url']) {
+        if (config[field]) config[field] = String(config[field]).trim().replace(pattern, (m, proto) => (proto || '') + host);
+    }
+    config.panel_port = Number(shared.HTTPS_PORT);
+}
+
 function botStartSignature(c) {
     return JSON.stringify([c.bot_token, c.admin_id, c.welcome_msg, c.trial_enabled, c.trial_days, c.trial_gb, c.buttons, c.mini_app_url]);
 }
@@ -901,6 +1175,7 @@ app.post('/api/update-config', requirePanelAuth, (req, res) => {
         const { resellers: newResellers, ...newConfig } = req.body;
         const sigBefore = botStartSignature(config);
         config = { ...config, ...newConfig };
+        syncSharedPort();
         const needBotRestart = (sigBefore !== botStartSignature(config)) || !bot;
         fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
         if (newResellers) { resellers = newResellers; saveResellers(); }
@@ -924,23 +1199,26 @@ app.post('/api/update-config', requirePanelAuth, (req, res) => {
 
 app.post('/api/change-port', requirePanelAuth, (req, res) => {
     const newPort = parseInt(req.body.port, 10);
-    if (isNaN(newPort) || newPort < 1 || newPort > 65535 || newPort === 22 || newPort === 3000) {
-        return res.status(400).json({ error: "Invalid Port (must be 1-65535, excluding 22 and 3000)" });
+    if (isNaN(newPort) || newPort < 1 || newPort > 65535) {
+        return res.status(400).json({ error: "Invalid Port (must be 1-65535)" });
     }
-    const nginxConfig = `server { listen ${newPort}; server_name _; root /var/www/html; index index.html; location /api/ { proxy_pass http://127.0.0.1:3000/api/; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection 'upgrade'; proxy_set_header Host $host; proxy_set_header X-Forwarded-For $remote_addr; proxy_cache_bypass $http_upgrade; } location /sub/ { proxy_pass http://127.0.0.1:3000/sub/; proxy_http_version 1.1; proxy_set_header Host $host; } location /ssconf/ { proxy_pass http://127.0.0.1:3000/ssconf/; proxy_http_version 1.1; proxy_set_header Host $host; } location / { try_files $uri $uri/ =404; } }`;
-    try {
-        fs.writeFileSync('/etc/nginx/sites-available/default', nginxConfig);
-        config.panel_port = newPort;
-        fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
-        exec('systemctl reload nginx', (error) => {
-            if (error) return res.status(500).json({ error: "Failed to reload Nginx" });
+    execFile('/usr/local/bin/vpnshop-nginx', ['--port', String(newPort)], (error, stdout, stderr) => {
+        if (error) {
+            const reason = String(stderr || '').trim().split('\n').pop();
+            return res.status(error.code === 2 ? 400 : 500).json({ error: reason || "Failed to update Nginx" });
+        }
+        try {
+            loadConfig();
+            syncSharedPort();
+            fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
             res.json({ success: true, message: `Port changed to ${newPort}` });
-        });
-    } catch (err) { res.status(500).json({ error: "Failed to write config" }); }
+        } catch (err) { res.status(500).json({ error: "Failed to write config" }); }
+    });
 });
 
 // Bind strictly to 127.0.0.1 so external traffic must go through Nginx
-app.listen(3000, '127.0.0.1', () => console.log('✅ Sync, Proxy, Dynamic Hiddify Sub & Mini App Server running on 127.0.0.1:3000'));
+const APP_PORT = Number(process.env.APP_PORT) || 3000;
+app.listen(APP_PORT, '127.0.0.1', () => console.log(`✅ Sync, Proxy, Dynamic Hiddify Sub & Mini App Server running on 127.0.0.1:${APP_PORT}`));
 
 // --- BOT HELPER FUNCTIONS ---
 function escapeHtml(text) {
@@ -2701,15 +2979,13 @@ async function startBot() {
 }
 EOF
 
-# Ensure existing Nginx config proxies to 127.0.0.1:3000 cleanly
-if [ -f /etc/nginx/sites-available/default ] && grep -q "localhost:3000" /etc/nginx/sites-available/default; then
-    sed -i 's/localhost:3000/127.0.0.1:3000/g' /etc/nginx/sites-available/default
-    systemctl reload nginx 2>/dev/null || true
-fi
-
 cd /root/vpn-shop
-NODE_OPTIONS="--dns-result-order=ipv4first" SERVER_IP="$SERVER_PUBLIC_IP" pm2 start bot.js --name "vpn-shop" --update-env
+NODE_OPTIONS="--dns-result-order=ipv4first" APP_PORT="$APP_PORT" SERVER_IP="$SERVER_PUBLIC_IP" pm2 start bot.js --name "vpn-shop" --update-env
 pm2 save
+pm2 startup systemd -u root --hp /root >/dev/null
+
+SUFFIX=""; [ "$HTTPS_PORT" != 443 ] && SUFFIX=":$HTTPS_PORT"
+echo -e "Main: https://$MAIN_DOMAIN$SUFFIX\nMini/Key: https://$KEY_DOMAIN$SUFFIX\nAPI: https://$API_DOMAIN$SUFFIX/api/"
 
 echo -e "${GREEN}=== STEP 1 COMPLETE (Full Code: Switch Server Name + Mini Web URL + Dynamic ssconf:// + Dynamic Hiddify /sub/:token + Auth + Reseller + Backup/Restore + Guardian) ===${NC}"
 INSTALLER
