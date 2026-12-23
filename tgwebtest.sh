@@ -896,9 +896,24 @@ cat << 'EOF' > /var/www/html/admin/index.html
             return (bytes / Math.pow(1024, i)).toFixed(2) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i];
         }
 
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+        // Backend restart ဖြစ်နေချိန် (502/503/504 သို့ network error) ဆိုရင် ခဏစောင့်ပြီး ပြန်ခေါ်မယ်
+        async function fetchRetry(url, options, tries = 20) {
+            for (let i = 1; ; i++) {
+                try {
+                    const res = await fetch(url, options);
+                    if (![502, 503, 504].includes(res.status) || i >= tries) return res;
+                } catch (e) {
+                    if (i >= tries) throw e;
+                }
+                await sleep(1000);
+            }
+        }
+
         async function fetchServerConfig() {
             try {
-                const res = await fetch(`${nodeApi}/config`);
+                const res = await fetchRetry(`${nodeApi}/config`);
                 if (res.status === 401) {
                     showSessionWarning("Session သက်တမ်းကုန်သွားပါသည် — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
                     return false;
@@ -1377,15 +1392,18 @@ cat << 'EOF' > /var/www/html/admin/index.html
             };
 
             try {
-                const res = await fetch(`${nodeApi}/update-config`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                const res = await fetchRetry(`${nodeApi}/update-config`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
                 if (res.status === 401) {
                     showSessionWarning("Session သက်တမ်းကုန်သွားပါသည် — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
                     btn.innerHTML = originalHTML; btn.disabled = false; return;
                 }
                 if(res.ok) { 
                     showToast("Saved & Synced", "Settings updated on VPS"); 
+                    // Bot restart (~1s အကြာမှာ စတင်) ပြီးအောင် စောင့်မယ်
+                    await sleep(2500);
+                    await fetchRetry(`${nodeApi}/auth-status`);
                     if(newPort && newPort != currentPort) {
-                        const portRes = await fetch(`${nodeApi}/change-port`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ port: newPort }) });
+                        const portRes = await fetchRetry(`${nodeApi}/change-port`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ port: newPort }) });
                         if (!portRes.ok) {
                             showToast("Error", "Failed to change port", "error");
                             btn.innerHTML = originalHTML; btn.disabled = false; return;
@@ -1393,14 +1411,13 @@ cat << 'EOF' > /var/www/html/admin/index.html
                         showToast("Port Changed", `Moved to port ${newPort}. Reloading...`);
                         setTimeout(() => { window.location.port = newPort; }, 2000);
                     } else { 
-                        setTimeout(() => {
-                            fetchServerConfig(); refreshData();
-                            btn.innerHTML = originalHTML; btn.disabled = false;
-                        }, 1200); 
+                        await fetchServerConfig();
+                        refreshData();
+                        btn.innerHTML = originalHTML; btn.disabled = false;
                     } 
                 } else { throw new Error("API Error"); }
             } catch (error) { 
-                showSessionWarning("Could not load config from VPS — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
+                showToast("Save Failed", "VPS ကို ချိတ်မရပါ — ခဏနေပြီး Save ပြန်နှိပ်ပါ", "error");
                 btn.innerHTML = originalHTML; btn.disabled = false;
             }
         }
