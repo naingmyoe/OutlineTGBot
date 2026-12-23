@@ -396,6 +396,24 @@ cat << 'EOF' > /var/www/html/admin/index.html
                                 <div id="domain-map-list" class="space-y-2"></div>
                             </div>
 
+                            <!-- BACKUP & RESTORE (.json) -->
+                            <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+                                <h4 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                                    <span class="p-2 bg-indigo-50 text-indigo-600 rounded-lg"><i data-lucide="database" class="w-4 h-4"></i></span>
+                                    Backup & Restore (.json)
+                                </h4>
+                                <p class="text-xs text-slate-500">Server၊ Plan၊ Payment၊ Reseller၊ Bot setting နှင့် Data offset များကို သိမ်းဆည်း/ပြန်ထည့်နိုင်ပါသည်။ ဖိုင်ထဲတွင် Bot Token နှင့် Password များ ပါသဖြင့် သူတစ်ပါးကို မပေးပါနှင့်။</p>
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <button type="button" id="btn-backup" onclick="backupData()" class="flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white py-2.5 rounded-xl text-xs font-bold transition">
+                                        <i data-lucide="download" class="w-4 h-4"></i><span>Download Backup</span>
+                                    </button>
+                                    <button type="button" id="btn-restore" onclick="document.getElementById('restore-file').click()" class="flex items-center justify-center gap-2 bg-slate-900 hover:bg-slate-700 text-white py-2.5 rounded-xl text-xs font-bold transition">
+                                        <i data-lucide="upload" class="w-4 h-4"></i><span>Restore from File</span>
+                                    </button>
+                                </div>
+                                <input type="file" id="restore-file" accept=".json,application/json" class="hidden" onchange="restoreData(event)">
+                            </div>
+
                             <div class="bg-white p-5 sm:p-6 rounded-2xl border border-amber-200/80 shadow-xs">
                                 <h4 class="text-sm font-bold text-amber-800 flex items-center gap-2 mb-3">
                                     <span class="p-2 bg-amber-50 text-amber-600 rounded-lg"><i data-lucide="plug" class="w-4 h-4"></i></span>
@@ -1384,6 +1402,85 @@ cat << 'EOF' > /var/www/html/admin/index.html
             } catch (error) { 
                 showSessionWarning("Could not load config from VPS — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
                 btn.innerHTML = originalHTML; btn.disabled = false;
+            }
+        }
+
+        // *** BACKUP & RESTORE (.json) ***
+        const BACKUP_FIELDS = ['api_urls', 'shop_title', 'sub_domain', 'bot_token', 'admin_id', 'admin_username', 'domain_map', 'welcome_msg', 'trial_enabled', 'trial_days', 'trial_gb', 'buttons', 'payments', 'plans', 'reseller_plans', 'resellers'];
+
+        async function fetchJson(path) {
+            const res = await fetch(`${nodeApi}${path}`);
+            if (res.status === 401) throw new Error('Session ကုန်သွားပါပြီ၊ Login ပြန်ဝင်ပါ');
+            if (!res.ok) throw new Error(`Load failed: ${path}`);
+            return res.json();
+        }
+
+        async function postJson(path, body) {
+            const res = await fetch(`${nodeApi}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            if (res.status === 401) throw new Error('Session ကုန်သွားပါပြီ၊ Login ပြန်ဝင်ပါ');
+            if (!res.ok) throw new Error(`Save failed: ${path}`);
+        }
+
+        function pickFields(source) {
+            const out = {};
+            BACKUP_FIELDS.forEach(f => { if (source[f] !== undefined) out[f] = source[f]; });
+            return out;
+        }
+
+        async function backupData() {
+            const btn = document.getElementById('btn-backup');
+            btn.disabled = true;
+            try {
+                const [config, offsets] = await Promise.all([fetchJson('/config'), fetchJson('/offsets')]);
+                const backup = { type: 'vpn-shop-backup', version: 1, created_at: new Date().toISOString(), config: pickFields(config), offsets };
+                const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `vpnshop-backup-${backup.created_at.slice(0, 19).replace(/[:T]/g, '-')}.json`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                showToast('Backup Done', 'JSON ဖိုင် download ဆွဲပြီးပါပြီ');
+            } catch (e) {
+                showToast('Backup Failed', e.message, 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function restoreData(event) {
+            const input = event.target;
+            const file = input.files[0];
+            if (!file) return;
+            const btn = document.getElementById('btn-restore');
+            btn.disabled = true;
+            try {
+                let backup;
+                try { backup = JSON.parse(await file.text()); }
+                catch (e) { throw new Error('JSON ဖိုင် ပျက်နေပါသည်'); }
+                if (!backup || backup.type !== 'vpn-shop-backup' || !backup.config || !Array.isArray(backup.config.api_urls)) {
+                    throw new Error('ဒီ Panel မှ ထုတ်ထားသော Backup ဖိုင် မဟုတ်ပါ');
+                }
+                const lists = ['domain_map', 'payments', 'plans', 'reseller_plans', 'resellers'];
+                if (lists.some(f => backup.config[f] !== undefined && !Array.isArray(backup.config[f]))) {
+                    throw new Error('Backup ဖိုင်ထဲက data ပုံစံ မမှန်ပါ');
+                }
+                if (!confirm(`${file.name} ကို Restore လုပ်မလား? လက်ရှိ setting များ အစားထိုးခံရပါမည်။`)) return;
+
+                const current = await fetchJson('/config');
+                await postJson('/update-config', { ...pickFields(current), ...pickFields(backup.config) });
+                for (const [keyId, offset] of Object.entries(backup.offsets || {})) {
+                    await postJson('/set-offset', { keyId, offset });
+                }
+                await fetchServerConfig();
+                await refreshData();
+                showToast('Restored', 'Backup ကို ပြန်ထည့်ပြီးပါပြီ');
+            } catch (e) {
+                showToast('Restore Failed', e.message, 'error');
+            } finally {
+                btn.disabled = false;
+                input.value = '';
             }
         }
 
