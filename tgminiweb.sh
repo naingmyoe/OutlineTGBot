@@ -12,6 +12,15 @@ if [ "$EUID" -ne 0 ]; then
   exit 1
 fi
 
+
+CONF_FILE=/etc/vpnshop/vpnshop.env
+if [ ! -f "$CONF_FILE" ] || [ ! -x /usr/local/bin/vpnshop-nginx ]; then
+  echo -e "${RED}Backend Installer ကို အရင် run ပါ${NC}"
+  exit 1
+fi
+. "$CONF_FILE"
+SUFFIX=""; [ "$HTTPS_PORT" != 443 ] && SUFFIX=":$HTTPS_PORT"
+
 mkdir -p /var/www/html/mini
 
 cat << 'HTML' > /var/www/html/mini/index.html
@@ -585,8 +594,10 @@ if (/^(ss|ssconf|hiddify):\/\//i.test(u)) {
 </html>
 OPEN
 
+/usr/local/bin/vpnshop-nginx || { echo -e "${RED}Nginx setup failed${NC}"; exit 1; }
+
 echo -e "${GREEN}=== MINI APP INSTALLED! ===${NC}"
-echo -e "Mini App URL: https://key.outlinevpn.dpdns.org:8443/mini/"
+echo -e "Mini App URL: https://$KEY_DOMAIN$SUFFIX/mini/"
 EOF
 chmod +x /root/minitest.sh
 /root/minitest.sh
