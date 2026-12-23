@@ -182,6 +182,10 @@ cat << 'EOF' > /var/www/html/admin/index.html
                     <i data-lucide="shopping-bag" class="w-5 h-5"></i>
                     <span>Shop & Plans</span>
                 </button>
+                <button onclick="navigate('backup')" id="nav-backup" class="nav-item w-full flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold transition-all">
+                    <i data-lucide="database-backup" class="w-5 h-5"></i>
+                    <span>Backup & Restore</span>
+                </button>
             </div>
 
             <div class="p-4 border-t border-slate-800/80 space-y-2">
@@ -570,6 +574,39 @@ cat << 'EOF' > /var/www/html/admin/index.html
                     </div>
                 </div>
 
+                <!-- VIEW 6: BACKUP & RESTORE -->
+                <div id="view-backup" class="view-section hidden space-y-6">
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                        <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+                            <div class="flex items-center justify-between gap-3">
+                                <div>
+                                    <h4 class="text-sm font-bold text-slate-900">Auto Backup</h4>
+                                    <p class="text-xs text-slate-500 mt-0.5">မြန်မာစံတော်ချိန် မနက် 2:00 တွင် Telegram Admin ထံ ပို့ပါမည်</p>
+                                </div>
+                                <input type="checkbox" id="conf-backup-enabled" class="w-5 h-5 shrink-0 text-indigo-600 rounded border-slate-300">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-500 uppercase mb-1">ဘယ်နှစ်ရက်တစ်ကြိမ်</label>
+                                <input type="number" id="conf-backup-days" min="1" max="365" step="1" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm" placeholder="1">
+                                <p class="text-[11px] text-slate-400 mt-1">1 = နေ့တိုင်း၊ 7 = တစ်ပတ်တစ်ကြိမ်။ ပြောင်းပြီးရင် Save & Sync နှိပ်ပါ</p>
+                            </div>
+                            <p id="backup-last" class="text-xs text-slate-500"></p>
+                        </div>
+
+                        <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+                            <h4 class="text-sm font-bold text-slate-900">Backup ယူရန်</h4>
+                            <button onclick="downloadBackup()" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-2.5 rounded-xl text-xs font-bold">Download Backup (.json)</button>
+                            <button onclick="telegramBackup()" id="btn-tg-backup" class="w-full bg-slate-900 hover:bg-slate-800 text-white py-2.5 rounded-xl text-xs font-bold">Telegram သို့ ပို့မည်</button>
+                            <div class="pt-4 border-t border-slate-100 space-y-3">
+                                <h4 class="text-sm font-bold text-red-700">Restore</h4>
+                                <p class="text-xs text-slate-500">Telegram သို့မဟုတ် Web မှ ယူထားသော .json ဖိုင်ကို ရွေးပါ။ လက်ရှိ data များကို အစားထိုးပါမည်။</p>
+                                <input type="file" id="restore-file" accept=".json,application/json" class="w-full text-xs">
+                                <button onclick="restoreBackup()" id="btn-restore" class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-xl text-xs font-bold">Restore Data</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
             </main>
         </div>
     </div>
@@ -646,8 +683,10 @@ cat << 'EOF' > /var/www/html/admin/index.html
         let globalOffsets = {};
         let refreshInterval;
         let payments = [], plans = [], resellerPlans = [], resellers = [], domainMap = [];
+        let resellerBase = [];
         let botToken = '', currentPort = 80;
         let editingResellerIndex = -1;
+        let expandedReseller = -1;
         let editingServerIndex = -1;
 
         const pageMeta = {
@@ -655,7 +694,8 @@ cat << 'EOF' > /var/www/html/admin/index.html
             server:    { title: 'Servers & Security', subtitle: 'Manage Outline API endpoints, Hiddify profile settings, Mini Web URL, and domains', isSettings: true },
             bot:       { title: 'Telegram Bot Config', subtitle: 'Configure bot token, admin IDs, welcome messages, and menu buttons', isSettings: true },
             reseller:  { title: 'Reseller Management', subtitle: 'Manage reseller accounts, wallet balances, and wholesale plans', isSettings: true },
-            plans:     { title: 'Shop, Plans & Payments', subtitle: 'Set customer VPN packages, payment wallets, and free trial rules', isSettings: true }
+            plans:     { title: 'Shop, Plans & Payments', subtitle: 'Set customer VPN packages, payment wallets, and free trial rules', isSettings: true },
+            backup:    { title: 'Backup & Restore', subtitle: 'Auto backup schedule, download, and restore', isSettings: true }
         };
 
         function showSessionWarning(customMsg = "Could not load config from VPS — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ") {
@@ -858,6 +898,8 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 document.getElementById('header-create-btn').classList.remove('hidden');
                 document.getElementById('header-save-btn').classList.add('hidden');
             }
+            if (viewId === 'backup') loadBackupStatus();
+            if (expandedReseller > -1) { expandedReseller = -1; renderResellers(); }
             closeDrawer();
             lucide.createIcons();
         }
@@ -946,7 +988,8 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 payments = config.payments || [];
                 plans = config.plans || [];
                 resellerPlans = config.reseller_plans || [];
-                resellers = config.resellers || [];
+                resellerBase = config.resellers || [];
+                resellers = resellerBase.map(r => ({ ...r, orig: r.username }));
                 domainMap = config.domain_map || [];
                 botToken = config.bot_token || '';
                 currentPort = config.panel_port || 80;
@@ -959,6 +1002,9 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 document.getElementById('conf-trial').checked = config.trial_enabled !== false; 
                 document.getElementById('conf-trial-days').value = config.trial_days || 1;
                 document.getElementById('conf-trial-gb').value = config.trial_gb || 1;
+
+                document.getElementById('conf-backup-enabled').checked = config.backup_enabled !== false;
+                document.getElementById('conf-backup-days').value = config.backup_days || 1;
 
                 const btns = config.buttons || {};
                 document.getElementById('btn-trial').value = btns.trial || "🆓 Free Trial (အစမ်းသုံးရန်)";
@@ -1344,10 +1390,29 @@ cat << 'EOF' > /var/www/html/admin/index.html
         function removeResellerPlan(index) { resellerPlans.splice(index, 1); renderResellerPlans(); }
         function renderResellerPlans() { const list = document.getElementById('rplan-list'); list.innerHTML = ''; if(resellerPlans.length === 0) list.innerHTML = '<div class="text-center text-slate-400 text-xs py-3">No reseller plans added.</div>'; resellerPlans.forEach((p, idx) => { const item = document.createElement('div'); item.className = 'flex justify-between items-center bg-purple-50/50 p-3 rounded-xl border border-purple-100'; item.innerHTML = `<div class="flex items-center space-x-3 w-full"><div class="bg-purple-100 text-purple-600 p-2 rounded-xl shrink-0"><i data-lucide="tag" class="w-4 h-4"></i></div><div class="flex justify-between w-full pr-4 text-sm"><span class="font-bold text-slate-800">${p.days} Days</span><span class="font-semibold text-slate-600">${p.gb}</span><span class="font-bold text-purple-600">${p.price} Ks</span></div></div><button onclick="removeResellerPlan(${idx})" class="p-1.5 text-slate-400 hover:text-red-500 shrink-0"><i data-lucide="trash-2" class="w-4 h-4"></i></button>`; list.appendChild(item); }); lucide.createIcons(); }
 
-        function addReseller() { const u = document.getElementById('resell-user').value.trim(); const p = document.getElementById('resell-pass').value.trim(); const b = document.getElementById('resell-bal').value.trim(); if(!u || !p || !b) return showToast("Missing", "All fields required", "warn"); if (editingResellerIndex > -1) { resellers[editingResellerIndex] = { username: u, password: p, balance: parseInt(b) }; editingResellerIndex = -1; document.getElementById('btn-add-reseller').innerText = "Add"; showToast("Updated", "Reseller updated"); } else { resellers.push({ username: u, password: p, balance: parseInt(b) }); showToast("Added", "Reseller added"); } renderResellers(); document.getElementById('resell-user').value = ''; document.getElementById('resell-pass').value = ''; document.getElementById('resell-bal').value = ''; }
+        function addReseller() { const u = document.getElementById('resell-user').value.trim(); const p = document.getElementById('resell-pass').value.trim(); const b = document.getElementById('resell-bal').value.trim(); if(!u || !p || !b) return showToast("Missing", "All fields required", "warn"); if (editingResellerIndex > -1) { resellers[editingResellerIndex] = { orig: resellers[editingResellerIndex].orig, username: u, password: p, balance: parseInt(b) }; editingResellerIndex = -1; document.getElementById('btn-add-reseller').innerText = "Add"; showToast("Updated", "Reseller updated"); } else { resellers.push({ username: u, password: p, balance: parseInt(b) }); showToast("Added", "Reseller added"); } expandedReseller = -1; renderResellers(); document.getElementById('resell-user').value = ''; document.getElementById('resell-pass').value = ''; document.getElementById('resell-bal').value = ''; }
         function editReseller(index) { const r = resellers[index]; document.getElementById('resell-user').value = r.username; document.getElementById('resell-pass').value = r.password; document.getElementById('resell-bal').value = r.balance; editingResellerIndex = index; document.getElementById('btn-add-reseller').innerText = "Update"; }
-        function removeReseller(index) { if(!confirm("Delete this reseller?")) return; resellers.splice(index, 1); renderResellers(); if(index === editingResellerIndex) { editingResellerIndex = -1; document.getElementById('btn-add-reseller').innerText = "Add"; document.getElementById('resell-user').value = ''; document.getElementById('resell-pass').value = ''; document.getElementById('resell-bal').value = ''; } }
-        function renderResellers() { const list = document.getElementById('reseller-list'); list.innerHTML = ''; if(resellers.length === 0) list.innerHTML = '<div class="text-center text-slate-400 text-xs py-3">No resellers added.</div>'; resellers.forEach((r, idx) => { const item = document.createElement('div'); item.className = 'flex justify-between items-center bg-slate-50 p-3 rounded-xl border border-slate-200/70'; item.innerHTML = `<div class="flex items-center space-x-3"><div class="bg-purple-100 text-purple-600 p-2 rounded-xl"><i data-lucide="user-check" class="w-4 h-4"></i></div><div><p class="text-sm font-bold text-slate-800">${r.username}</p><p class="text-xs text-slate-500 font-mono">Pass: ${r.password} | Bal: <span class="text-emerald-600 font-bold">${r.balance} Ks</span></p></div></div><div class="flex space-x-1"><button onclick="editReseller(${idx})" class="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition"><i data-lucide="pencil" class="w-4 h-4"></i></button><button onclick="removeReseller(${idx})" class="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition"><i data-lucide="trash-2" class="w-4 h-4"></i></button></div>`; list.appendChild(item); }); lucide.createIcons(); }
+        function removeReseller(index) { if(!confirm("Delete this reseller?")) return; resellers.splice(index, 1); expandedReseller = -1; renderResellers(); if(index === editingResellerIndex) { editingResellerIndex = -1; document.getElementById('btn-add-reseller').innerText = "Add"; document.getElementById('resell-user').value = ''; document.getElementById('resell-pass').value = ''; document.getElementById('resell-bal').value = ''; } }
+        function toggleReseller(index) { expandedReseller = expandedReseller === index ? -1 : index; renderResellers(); }
+        function renderResellers() {
+            const list = document.getElementById('reseller-list');
+            list.innerHTML = '';
+            if (resellers.length === 0) list.innerHTML = '<div class="text-center text-slate-400 text-xs py-3">No resellers added.</div>';
+            resellers.forEach((r, idx) => {
+                const open = idx === expandedReseller;
+                const item = document.createElement('div');
+                item.className = 'bg-slate-50 p-3 rounded-xl border border-slate-200/70';
+                item.innerHTML = `<div onclick="toggleReseller(${idx})" class="flex justify-between items-center cursor-pointer">
+                        <div class="flex items-center space-x-3"><div class="bg-purple-100 text-purple-600 p-2 rounded-xl"><i data-lucide="user-check" class="w-4 h-4"></i></div><p class="text-sm font-bold text-slate-800">${r.username}</p></div>
+                        <i data-lucide="${open ? 'chevron-up' : 'chevron-down'}" class="w-4 h-4 text-slate-400"></i>
+                    </div>` + (open ? `<div class="flex justify-between items-center gap-2 mt-3 pt-3 border-t border-slate-200">
+                        <p class="text-xs text-slate-500 font-mono">Pass: ${r.password} | Bal: <span class="text-emerald-600 font-bold">${r.balance} Ks</span></p>
+                        <div class="flex space-x-1 shrink-0"><button onclick="editReseller(${idx})" class="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition"><i data-lucide="pencil" class="w-4 h-4"></i></button><button onclick="removeReseller(${idx})" class="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition"><i data-lucide="trash-2" class="w-4 h-4"></i></button></div>
+                    </div>` : '');
+                list.appendChild(item);
+            });
+            lucide.createIcons();
+        }
 
         function copyPaymentInfo() {
             if (!payments || payments.length === 0) return showToast("Empty", "No payment methods to copy", "warn");
@@ -1363,6 +1428,8 @@ cat << 'EOF' > /var/www/html/admin/index.html
             const newPort = document.getElementById('conf-panel-port').value;
             const payload = {
                 api_urls: serverList,
+                backup_enabled: document.getElementById('conf-backup-enabled').checked,
+                backup_days: Math.min(365, Math.max(1, parseInt(document.getElementById('conf-backup-days').value, 10) || 1)),
                 shop_title: document.getElementById('conf-shop-title').value.trim(),
                 sub_domain: document.getElementById('conf-sub-domain').value.trim(),
                 mini_app_url: document.getElementById('conf-mini-app-url').value.trim(),
@@ -1388,7 +1455,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                     resell_extend: document.getElementById('btn-resell-extend').value,
                     resell_logout: document.getElementById('btn-resell-logout').value
                 },
-                payments: payments, plans: plans, reseller_plans: resellerPlans, resellers: resellers
+                payments: payments, plans: plans, reseller_plans: resellerPlans, resellers: resellers, reseller_base: resellerBase
             };
 
             try {
@@ -1419,6 +1486,66 @@ cat << 'EOF' > /var/www/html/admin/index.html
             } catch (error) { 
                 showToast("Save Failed", "VPS ကို ချိတ်မရပါ — ခဏနေပြီး Save ပြန်နှိပ်ပါ", "error");
                 btn.innerHTML = originalHTML; btn.disabled = false;
+            }
+        }
+
+        // *** BACKUP & RESTORE ***
+        async function loadBackupStatus() {
+            const el = document.getElementById('backup-last');
+            try {
+                const res = await fetch(`${nodeApi}/backup/status`);
+                if (!res.ok) throw new Error();
+                const s = await res.json();
+                el.textContent = `နောက်ဆုံး Auto Backup: ${s.lastSuccessAt || 'မရှိသေးပါ'}${s.lastError ? ' | Error: ' + s.lastError : ''}`;
+            } catch (e) { el.textContent = 'Backup status ကို ဖတ်မရပါ'; }
+        }
+
+        async function downloadBackup() {
+            try {
+                const res = await fetch(`${nodeApi}/backup/download`);
+                if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Download failed');
+                const name = (res.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/);
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(await res.blob());
+                a.download = name ? name[1] : 'vpn-shop-backup.json';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+            } catch (e) { showToast("Backup Failed", e.message, "error"); }
+        }
+
+        async function telegramBackup() {
+            const btn = document.getElementById('btn-tg-backup');
+            btn.disabled = true;
+            try {
+                const res = await fetch(`${nodeApi}/backup/send-telegram`, { method: 'POST' });
+                if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Send failed');
+                showToast("Sent", "Backup ကို Telegram သို့ ပို့ပြီးပါပြီ");
+            } catch (e) { showToast("Backup Failed", e.message, "error"); }
+            finally { btn.disabled = false; }
+        }
+
+        async function restoreBackup() {
+            const file = document.getElementById('restore-file').files[0];
+            if (!file) return showToast("Missing", "Backup .json ဖိုင်ကို ရွေးပါ", "warn");
+            if (file.size > 15 * 1024 * 1024) return showToast("Too Large", "15MB ထက် မကျော်ရပါ", "warn");
+            if (!confirm("လက်ရှိ Settings, Resellers, User data များကို အစားထိုးပါမည်။ Restore လုပ်မလား?")) return;
+            const btn = document.getElementById('btn-restore');
+            btn.disabled = true; btn.textContent = 'Restoring...';
+            try {
+                const body = (await file.text()).replace(/^\uFEFF/, '');
+                JSON.parse(body);
+                const res = await fetch(`${nodeApi}/backup/restore`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.error || 'Restore failed');
+                if (refreshInterval) clearInterval(refreshInterval);
+                showToast("Restored", `Servers ${data.servers}, Resellers ${data.resellers}, Users ${data.users}`);
+                // Data အဟောင်းနဲ့ Save မမိစေရန် page ကို reload လုပ်ပါ
+                setTimeout(() => location.reload(), 4000);
+            } catch (e) {
+                showToast("Restore Failed", e.message, "error");
+                btn.disabled = false; btn.textContent = 'Restore Data';
             }
         }
 
