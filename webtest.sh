@@ -667,6 +667,20 @@ cat << 'EOF' > /var/www/html/admin/index.html
         let botToken = '', currentPort = 80;
         let editingResellerIndex = -1;
         let editingServerIndex = -1;
+        let configLoaded = false;
+
+        // Backend restart ဖြစ်နေချိန် (network error / 5xx) တွင် စောင့်ပြီး ပြန်ကြိုးစားမည်
+        async function fetchRetry(url, options, tries = 20) {
+            for (let i = 1; ; i++) {
+                try {
+                    const res = await fetch(url, options);
+                    if (res.status < 500 || i >= tries) return res;
+                } catch (e) {
+                    if (i >= tries) throw e;
+                }
+                await new Promise(r => setTimeout(r, 1000));
+            }
+        }
 
         const pageMeta = {
             dashboard: { title: 'Dashboard & Keys', subtitle: 'Monitor active keys, traffic usage, and node status', isSettings: false },
@@ -703,7 +717,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
         document.addEventListener('DOMContentLoaded', async () => {
             lucide.createIcons();
             try {
-                const res = await fetch(`${nodeApi}/auth-status`);
+                const res = await fetchRetry(`${nodeApi}/auth-status`);
                 if (!res.ok) {
                     if (res.status === 401) {
                         sessionStorage.removeItem('panel_logged_in');
@@ -916,7 +930,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
 
         async function fetchServerConfig() {
             try {
-                const res = await fetch(`${nodeApi}/config`);
+                const res = await fetchRetry(`${nodeApi}/config`);
                 if (res.status === 401) {
                     showSessionWarning("Session သက်တမ်းကုန်သွားပါသည် — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
                     return false;
@@ -979,6 +993,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 
                 renderPayments(); renderPlans(); renderResellerPlans(); renderResellers(); renderDomainMap();
                 document.getElementById('server-count-badge').innerText = `${serverList.length} Servers`;
+                configLoaded = true;
                 return true;
             } catch(e) { 
                 showSessionWarning("Could not load config from VPS — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
@@ -1357,6 +1372,8 @@ cat << 'EOF' > /var/www/html/admin/index.html
         }
 
         async function saveGlobalSettings() {
+            // Config မဖတ်ရသေးဘဲ Save လျှင် အလွတ်တန်ဖိုးများ အစားထိုးသွားနိုင်သဖြင့် တားထားသည်
+            if (!configLoaded) return showToast("Please wait", "Config မဖတ်ရသေးပါ၊ Page ကို Refresh လုပ်ပါ", "warn");
             const btn = document.getElementById('header-save-btn');
             const originalHTML = btn.innerHTML;
             btn.innerHTML = `<span>Saving...</span>`; btn.disabled = true;
@@ -1401,7 +1418,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
             };
 
             try {
-                const res = await fetch(`${nodeApi}/update-config`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                const res = await fetchRetry(`${nodeApi}/update-config`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
                 if (res.status === 401) {
                     showSessionWarning("Session သက်တမ်းကုန်သွားပါသည် — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
                     btn.innerHTML = originalHTML; btn.disabled = false; return;
@@ -1411,14 +1428,16 @@ cat << 'EOF' > /var/www/html/admin/index.html
                     if(newPort && newPort != currentPort) {
                         setTimeout(() => { window.location.port = newPort; }, 2000);
                     } else { 
-                        setTimeout(() => {
-                            fetchServerConfig(); refreshData();
+                        btn.innerHTML = `<span>Syncing...</span>`;
+                        setTimeout(async () => {
+                            await fetchServerConfig();
+                            await refreshData();
                             btn.innerHTML = originalHTML; btn.disabled = false;
-                        }, 1200); 
+                        }, 2500); 
                     } 
                 } else { throw new Error("API Error"); }
             } catch (error) { 
-                showSessionWarning("Could not load config from VPS — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
+                showToast("Save Failed", "VPS ကို ဆက်သွယ်မရပါ၊ ခဏနေမှ ထပ် Save ပါ", "error");
                 btn.innerHTML = originalHTML; btn.disabled = false;
             }
         }
@@ -1695,7 +1714,7 @@ server {
     index index.html;
 
     location /api/ {
-        proxy_pass http://localhost:3000/api/;
+        proxy_pass http://127.0.0.1:3000/api/;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection 'upgrade';
@@ -1704,7 +1723,7 @@ server {
     }
 
     location /sub/ {
-        proxy_pass http://localhost:3000/sub/;
+        proxy_pass http://127.0.0.1:3000/sub/;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
     }
