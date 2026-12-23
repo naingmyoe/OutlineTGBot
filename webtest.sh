@@ -1459,18 +1459,22 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 let backup;
                 try { backup = JSON.parse(await file.text()); }
                 catch (e) { throw new Error('JSON ဖိုင် ပျက်နေပါသည်'); }
-                if (!backup || backup.type !== 'vpn-shop-backup' || !backup.config || !Array.isArray(backup.config.api_urls)) {
-                    throw new Error('ဒီ Panel မှ ထုတ်ထားသော Backup ဖိုင် မဟုတ်ပါ');
+                if (!backup || !backup.config || !Array.isArray(backup.config.api_urls)) {
+                    throw new Error('VPN Shop Backup ဖိုင် မဟုတ်ပါ');
                 }
+                // VPN_Backup_*.json keeps resellers and usage_offsets outside "config"
+                const restored = { ...backup.config };
+                if (backup.resellers !== undefined) restored.resellers = backup.resellers;
+                const offsets = backup.offsets || backup.usage_offsets || {};
                 const lists = ['domain_map', 'payments', 'plans', 'reseller_plans', 'resellers'];
-                if (lists.some(f => backup.config[f] !== undefined && !Array.isArray(backup.config[f]))) {
+                if (lists.some(f => restored[f] !== undefined && !Array.isArray(restored[f]))) {
                     throw new Error('Backup ဖိုင်ထဲက data ပုံစံ မမှန်ပါ');
                 }
                 if (!confirm(`${file.name} ကို Restore လုပ်မလား? လက်ရှိ setting များ အစားထိုးခံရပါမည်။`)) return;
 
                 const current = await fetchJson('/config');
-                await postJson('/update-config', { ...pickFields(current), ...pickFields(backup.config) });
-                for (const [keyId, offset] of Object.entries(backup.offsets || {})) {
+                await postJson('/update-config', { ...pickFields(current), ...pickFields(restored) });
+                for (const [keyId, offset] of Object.entries(offsets)) {
                     await postJson('/set-offset', { keyId, offset });
                 }
                 await fetchServerConfig();
