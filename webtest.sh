@@ -897,14 +897,41 @@ cat << 'EOF' > /var/www/html/admin/index.html
             return (bytes / Math.pow(1024, i)).toFixed(2) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i];
         }
 
+        async function fetchWithRetry(url, tries = 6) {
+            for (let i = 1; ; i++) {
+                try {
+                    const res = await fetch(url, { cache: 'no-store' });
+                    if (![502, 503, 504].includes(res.status) || i >= tries) return res;
+                } catch (e) {
+                    if (i >= tries) throw e;
+                }
+                await new Promise(r => setTimeout(r, 1500));
+            }
+        }
+
+        async function httpError(res) {
+            const body = await res.text().catch(() => '');
+            return new Error(`HTTP ${res.status} ${body.replace(/<[^>]*>/g, ' ').trim().slice(0, 150)}`);
+        }
+
+        function showServerError(title, detail) {
+            const banner = document.getElementById('session-warning-banner');
+            if (banner) {
+                banner.classList.remove('hidden');
+                banner.querySelector('h4').textContent = title;
+                banner.querySelector('p').textContent = detail;
+            }
+            showToast(title, detail, "error");
+        }
+
         async function fetchServerConfig() {
             try {
-                const res = await fetch(`${nodeApi}/config`);
+                const res = await fetchWithRetry(`${nodeApi}/config`);
                 if (res.status === 401) {
                     showSessionWarning("Session သက်တမ်းကုန်သွားပါသည် — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
                     return false;
                 }
-                if(!res.ok) throw new Error("Failed");
+                if(!res.ok) throw await httpError(res);
                 const config = await res.json();
                 
                 const banner = document.getElementById('session-warning-banner');
@@ -963,7 +990,8 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 document.getElementById('server-count-badge').innerText = `${serverList.length} Servers`;
                 return true;
             } catch(e) { 
-                showSessionWarning("Could not load config from VPS — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
+                console.error(e);
+                showServerError("Config ဖတ်မရပါ", e.message);
                 return false;
             }
         }
@@ -1398,9 +1426,10 @@ cat << 'EOF' > /var/www/html/admin/index.html
                             btn.innerHTML = originalHTML; btn.disabled = false;
                         }, 1200); 
                     } 
-                } else { throw new Error("API Error"); }
+                } else { throw await httpError(res); }
             } catch (error) { 
-                showSessionWarning("Could not load config from VPS — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
+                console.error(error);
+                showServerError("Save မအောင်မြင်ပါ", error.message);
                 btn.innerHTML = originalHTML; btn.disabled = false;
             }
         }
