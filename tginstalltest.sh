@@ -25,6 +25,16 @@ if [ -f "$CONF_FILE" ]; then
     echo -e "${YELLOW}Using saved settings from $CONF_FILE${NC}"
 fi
 
+UPDATE=0
+if [ -f "$CONF_FILE" ] && [ -x /usr/local/bin/vpnshop-nginx ] && command -v pm2 >/dev/null \
+   && [ -f "/etc/letsencrypt/live/$MAIN_DOMAIN/fullchain.pem" ] \
+   && [ -f "/etc/letsencrypt/live/$KEY_DOMAIN/fullchain.pem" ] \
+   && [ -f "/etc/letsencrypt/live/$API_DOMAIN/fullchain.pem" ] \
+   && [ -f /root/vpn-shop/config.json ]; then
+    UPDATE=1
+    echo -e "${GREEN}Install ပြီးသားဖြစ်၍ Update သာ လုပ်ပါမည်${NC}"
+fi
+
 ask_domain() { # VAR "label"
     local val="${!1}"
     while ! [[ "$val" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]]; do
@@ -71,6 +81,7 @@ ask_outline OUTLINE_KEY_PORT "5) Outline Access Key Port (ဤ VPS တွင် O
 ask_outline OUTLINE_API_PORT "6) Outline Management API Port (ဤ VPS တွင် Outline ရှိမှ)"
 if [ -z "${LE_EMAIL+x}" ]; then read -r -p "7) Let's Encrypt Email (Enter = ကျော်မည်): " LE_EMAIL < /dev/tty; fi
 
+if [ "$UPDATE" = 0 ]; then
 echo -e "${YELLOW}Installing packages...${NC}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y || die "apt update failed"
@@ -95,6 +106,8 @@ for d in "$MAIN_DOMAIN" "$KEY_DOMAIN" "$API_DOMAIN"; do
     fi
 done
 
+fi
+
 mkdir -p $CONF_DIR /var/www/html/admin /var/www/html/mini /var/www/letsencrypt
 cat > $CONF_FILE <<CONF
 MAIN_DOMAIN="$MAIN_DOMAIN"
@@ -110,6 +123,7 @@ SERVER_IP="$SERVER_IP"
 CONF
 chmod 600 $CONF_FILE
 
+if [ "$UPDATE" = 0 ]; then
 echo -e "${YELLOW}Firewall...${NC}"
 for p in $SSH_PORTS; do ufw allow $p/tcp || die "ufw failed"; done
 ufw allow 80/tcp
@@ -117,6 +131,7 @@ ufw allow $HTTPS_PORT/tcp
 [ -n "$OUTLINE_KEY_PORT" ] && { ufw allow $OUTLINE_KEY_PORT/tcp; ufw allow $OUTLINE_KEY_PORT/udp; }
 [ -n "$OUTLINE_API_PORT" ] && ufw allow $OUTLINE_API_PORT/tcp
 ufw --force enable || die "ufw enable failed"
+fi
 
 # ---------- Nginx generator (also used by Web/Mini installers and Panel port change) ----------
 cat > /usr/local/bin/vpnshop-nginx <<'NGXGEN'
@@ -228,6 +243,9 @@ fi
 NGXGEN
 chmod 755 /usr/local/bin/vpnshop-nginx
 
+if [ "$UPDATE" = 1 ]; then
+/usr/local/bin/vpnshop-nginx || die "nginx config failed"
+else
 echo -e "${YELLOW}Nginx + SSL...${NC}"
 systemctl enable --now nginx || die "nginx start failed"
 NEED_CERT=0
@@ -246,13 +264,15 @@ printf '#!/bin/sh\nsystemctl reload nginx\n' > /etc/letsencrypt/renewal-hooks/de
 chmod 755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
 systemctl enable --now certbot.timer || die "certbot.timer enable failed"
 certbot renew --dry-run || echo -e "${RED}WARNING: Renewal test failed. 'certbot renew --dry-run' ကို ပြန်စစ်ပါ${NC}"
+fi
 
 # ============ BACKEND APPLICATION ============
 mkdir -p /root/vpn-shop
 cd /root/vpn-shop || die "cannot enter /root/vpn-shop"
 [ -f package.json ] || npm init -y >/dev/null
-npm install express@4 cors body-parser@1 node-telegram-bot-api@0.66 axios@1 moment-timezone || die "npm install failed"
+npm ls express cors body-parser node-telegram-bot-api axios moment-timezone >/dev/null 2>&1 || npm install express@4 cors body-parser@1 node-telegram-bot-api@0.66 axios@1 moment-timezone || die "npm install failed"
 
+if [ "$UPDATE" = 0 ]; then
 # Seed config.json with the shared domains/port (other saved settings are kept)
 node - "$KEY_DOMAIN" "$HTTPS_PORT" <<'SEED' || die "config.json setup failed"
 const fs = require('fs');
@@ -265,6 +285,7 @@ c.mini_app_url = `https://${host}/mini/`;
 c.panel_port = Number(port);
 fs.writeFileSync(file, JSON.stringify(c, null, 4), { mode: 0o600 });
 SEED
+fi
 SERVER_PUBLIC_IP=${SERVER_IP:-$(curl -s ifconfig.me)}
 
 if command -v pm2 &> /dev/null; then
@@ -738,6 +759,28 @@ async function switchKeyServer(token, targetServerIndex) {
     return { newKey, remainingBytes, serverName: targetSrv.name || 'Server', token };
 }
 
+// --- RESELLER OWNERSHIP ---
+function getResellerOf(chatId) {
+    const u = resellerSessions[chatId];
+    return u && resellers.some(r => r.username === u) ? u : null;
+}
+function isResellerKey(name, rUser) { return !!rUser && String(name || '').includes(`(R-${rUser})`); }
+function isKeyInactive(key) {
+    const name = key.name || '';
+    const limit = key.dataLimit ? key.dataLimit.bytes : 0;
+    const d = name.includes('|') ? name.split('|').pop().trim() : '';
+    return name.startsWith('TEST_') || name.startsWith('🔴') || (limit > 0 && limit <= 5000)
+        || (/^\d{4}-\d{2}-\d{2}$/.test(d) && d < moment.tz('Asia/Yangon').format('YYYY-MM-DD'));
+}
+// Reseller may switch only own, active keys that still have data left
+async function resellerCanSwitch(serverUrl, key, rUser) {
+    if (!isResellerKey(key.name, rUser) || isKeyInactive(key)) return false;
+    const limit = key.dataLimit ? key.dataLimit.bytes : 0;
+    if (!limit) return true;
+    const mRes = await axiosClient.get(`${serverUrl}/metrics/transfer`);
+    return ((mRes.data.bytesTransferredByUserId || {})[key.id] || 0) < limit;
+}
+
 function verifyTelegramInitData(initData) {
     if (!initData || !config.bot_token) return null;
     try {
@@ -770,7 +813,7 @@ function requireMiniAuth(req, res, next) {
 }
 
 app.get('/api/mini/me', requireMiniAuth, (req, res) => {
-    res.json({ id: req.tgUser.id, name: req.tgUser.first_name || '', isAdmin: req.isAdmin });
+    res.json({ id: req.tgUser.id, name: req.tgUser.first_name || '', isAdmin: req.isAdmin, reseller: getResellerOf(req.tgUser.id) });
 });
 
 app.get('/api/mini/servers', requireMiniAuth, async (req, res) => {
@@ -790,6 +833,7 @@ app.get('/api/mini/servers', requireMiniAuth, async (req, res) => {
 app.get('/api/mini/keys', requireMiniAuth, async (req, res) => {
     const servers = getServers();
     const idTag = `[ID:${req.tgUser.id}]`;
+    const rUser = getResellerOf(req.tgUser.id);
     const today = moment.tz('Asia/Yangon').format('YYYY-MM-DD');
     let list = [];
 
@@ -802,7 +846,8 @@ app.get('/api/mini/keys', requireMiniAuth, async (req, res) => {
             ]);
             for (const k of (kRes.data.accessKeys || [])) {
                 const name = k.name || '';
-                if (!req.isAdmin && !name.includes(idTag)) continue;
+                const resold = isResellerKey(name, rUser);
+                if (!req.isAdmin && !name.includes(idTag) && !resold) continue;
 
                 const rawUsage = (mRes.data.bytesTransferredByUserId || {})[k.id] || 0;
                 const rawLimit = k.dataLimit ? k.dataLimit.bytes : 0;
@@ -818,9 +863,12 @@ app.get('/api/mini/keys', requireMiniAuth, async (req, res) => {
                 const isExpiredFlag = expireDate && expireDate < today;
                 const isFull = displayLimit > 5000 && displayUsed >= displayLimit;
                 const token = getOrCreateSsconfToken(srv.url, k.id);
-                const cleanName = name.split('|')[0].replace(/\[ID:\d+\]/g, '').trim();
+                let cleanName = name.split('|')[0].replace(/\[ID:\d+\]/g, '').trim();
+                if (resold && !req.isAdmin) cleanName = cleanName.replace(`(R-${rUser})`, '').trim();
 
                 list.push({
+                    resold,
+                    canRename: !req.isAdmin && resold && !isTrial && !isBlocked && !isExpiredFlag,
                     token,
                     id: k.id,
                     serverIndex: idx,
@@ -861,7 +909,8 @@ app.post('/api/mini/switch-server', requireMiniAuth, async (req, res) => {
             const kRes = await axiosClient.get(`${mapping.serverUrl}/access-keys`);
             const key = (kRes.data.accessKeys || []).find(k => String(k.id) === String(mapping.keyId));
             if (!key) return res.status(404).json({ error: 'Key not found' });
-            if (!key.name || !key.name.includes(`[ID:${req.tgUser.id}]`)) {
+            const own = !!key.name && key.name.includes(`[ID:${req.tgUser.id}]`);
+            if (!own && !(await resellerCanSwitch(mapping.serverUrl, key, getResellerOf(req.tgUser.id)))) {
                 return res.status(403).json({ error: 'Access denied' });
             }
             if (key.name.startsWith('TEST_')) {
@@ -872,6 +921,30 @@ app.post('/api/mini/switch-server', requireMiniAuth, async (req, res) => {
         res.json({ success: true, serverName: result.serverName, remainingBytes: result.remainingBytes });
     } catch (e) {
         res.status(500).json({ error: e.message || 'Switch failed' });
+    }
+});
+
+app.post('/api/mini/rename-key', requireMiniAuth, async (req, res) => {
+    const { token, name } = req.body;
+    const rUser = getResellerOf(req.tgUser.id);
+    const mapping = ssconfMap[token];
+    if (!rUser) return res.status(403).json({ error: 'Reseller only' });
+    if (!mapping) return res.status(404).json({ error: 'Key not found' });
+    // Only the display name changes: expiry, data limit, owner tags stay as they are
+    const clean = String(name || '').replace(/[|()\[\]]|🔴/g, '').replace(/\s+/g, ' ').trim().slice(0, 40).trim();
+    if (!clean || clean.startsWith('TEST_')) return res.status(400).json({ error: 'Invalid name' });
+    try {
+        const kRes = await axiosClient.get(`${mapping.serverUrl}/access-keys`);
+        const key = (kRes.data.accessKeys || []).find(k => String(k.id) === String(mapping.keyId));
+        if (!key) return res.status(404).json({ error: 'Key not found' });
+        if (!isResellerKey(key.name, rUser) || isKeyInactive(key)) return res.status(403).json({ error: 'Access denied' });
+        const idTag = (key.name.match(/\[ID:\d+\]/) || [''])[0];
+        const date = key.name.includes('|') ? key.name.split('|').pop().trim() : '';
+        const finalName = [clean, idTag, `(R-${rUser})`].filter(Boolean).join(' ') + (date ? ` | ${date}` : '');
+        await axiosClient.put(`${mapping.serverUrl}/access-keys/${mapping.keyId}/name`, { name: finalName });
+        res.json({ success: true });
+    } catch (e) {
+        res.status(500).json({ error: e.message || 'Rename failed' });
     }
 });
 
@@ -1102,7 +1175,7 @@ app.get('/api/servers-status', requirePanelAuth, async (req, res) => {
                 return {
                     ...k,
                     _subUrl: getHiddifySubUrl(srv.url, k.id),
-                    _ssconfUrl: getSsconfUrl(srv.url, k.id, kName.split('|')[0].trim()),
+                    _ssconfUrl: getSsconfUrl(srv.url, k.id, kName.split('|')[0].replace(/\[ID:\d+\]/g, '').trim()),
                     _lastSeen: ls,
                     _ended: kEnded,
                     _online: !kEnded && ls > 0 && (nowTs - ls) <= ONLINE_WINDOW_MS
@@ -1477,6 +1550,7 @@ async function startBot() {
             return [
                 [{ text: `${BTN.resell_buy} (${balance} Ks)` }],
                 [{ text: BTN.resell_create }, { text: BTN.resell_extend }],
+                [{ text: BTN.switch_server }],
                 [{ text: BTN.resell_users }, { text: BTN.resell_logout }]
             ];
         }
@@ -1779,6 +1853,19 @@ async function startBot() {
                     } catch (e) { bot.sendMessage(chatId, "⚠️ Server Error"); }
                     return;
                 }
+                if (text === BTN.switch_server) {
+                    try {
+                        const myKeys = (await getAllKeysFromAllServers(k => isResellerKey(k.name, rUser))).filter(k => !isKeyInactive(k));
+                        if (myKeys.length === 0) return bot.sendMessage(chatId, "❌ Server ပြောင်းနိုင်သော User မရှိသေးပါ။");
+                        const buttons = myKeys.map(k => [{ text: `🔄 ${k.name.split('|')[0].replace(`(R-${rUser})`, '').trim()} (${k._serverName || 'Srv'})`, callback_data: `swk_${getOrCreateSsconfToken(k._serverUrl, k.id)}` }]);
+                        for (let i = 0; i < buttons.length; i += 10) {
+                            await bot.sendMessage(chatId, "🔄 <b>Server ပြောင်းလိုသော User ကို ရွေးပါ:</b>", { parse_mode: 'HTML', reply_markup: { inline_keyboard: buttons.slice(i, i + 10) } });
+                        }
+                        const miniUrl = getMiniAppUrl();
+                        if (miniUrl) await bot.sendMessage(chatId, "✏️ Name ပြောင်းရန် / User ရှာရန် Mini Web ကို သုံးပါ:", { reply_markup: { inline_keyboard: [[{ text: "🚀 Open Mini Web", web_app: { url: miniUrl } }]] } });
+                    } catch (e) { bot.sendMessage(chatId, "⚠️ Server Error"); }
+                    return;
+                }
                 if (text === BTN.resell_users) {
                     bot.sendMessage(chatId, "🔎 Checking your users...");
                     try {
@@ -1844,7 +1931,7 @@ async function startBot() {
                 try {
                     const results = await findKeyByTelegramId(chatId);
                     if (!results || results.length === 0) {
-                        return bot.sendMessage(chatId, "❌ <b>Key Not Found!</b> (သင်၏ Telegram ID ဖြင့် ဝယ်ယူထားသော Key မတွေ့ပါ)", { parse_mode: 'HTML' });
+                        return bot.sendMessage(chatId, "❌ <b>Key Not Found!</b> (ဝယ်ယူထားသော Key မတွေ့ပါ)", { parse_mode: 'HTML' });
                     }
                     let kb = [];
                     results.forEach(({ key, serverUrl, serverName }) => {
@@ -1869,10 +1956,10 @@ async function startBot() {
 
             // --- MY KEY BUTTON (OUTPUTS BOTH OUTLINE & DYNAMIC HIDDIFY KEYS) ---
             if (text === BTN.mykey) {
-                bot.sendMessage(chatId, "🔎 Searching your keys by Telegram ID...");
+                bot.sendMessage(chatId, "🔎 Searching your key...");
                 try {
                     const results = await findKeyByTelegramId(chatId);
-                    if (!results || results.length === 0) return bot.sendMessage(chatId, "❌ <b>Key Not Found!</b> (သင်၏ Telegram ID ဖြင့် ဝယ်ယူထားသော Key မတွေ့ပါ)", { parse_mode: 'HTML' });
+                    if (!results || results.length === 0) return bot.sendMessage(chatId, "❌ <b>Key Not Found!</b> (ဝယ်ယူထားသော Key မတွေ့ပါ)", { parse_mode: 'HTML' });
 
                     for (const res of results) {
                         const { key, serverUrl, serverName } = res;
@@ -1893,7 +1980,7 @@ async function startBot() {
                 bot.sendMessage(chatId, "🔎 Checking Package Status...");
                 try {
                     const results = await findKeyByTelegramId(chatId);
-                    if (!results || results.length === 0) return bot.sendMessage(chatId, "❌ <b>Account Not Found</b> (သင်၏ Telegram ID ဖြင့် Package မတွေ့ပါ)", { parse_mode: 'HTML' });
+                    if (!results || results.length === 0) return bot.sendMessage(chatId, "❌ <b>Account Not Found</b> (Package မတွေ့ပါ)", { parse_mode: 'HTML' });
 
                     for (const res of results) {
                         const { key, metrics, serverName } = res;
@@ -2159,7 +2246,8 @@ async function startBot() {
                         if (!isAdmin(chatId)) {
                             const kRes = await axiosClient.get(`${mapping.serverUrl}/access-keys`);
                             const key = (kRes.data.accessKeys || []).find(k => String(k.id) === String(mapping.keyId));
-                            if (!key || !key.name || !key.name.includes(`[ID:${chatId}]`)) {
+                            const own = !!key && !!key.name && key.name.includes(`[ID:${chatId}]`);
+                            if (!own && !(key && await resellerCanSwitch(mapping.serverUrl, key, getResellerOf(chatId)))) {
                                 throw new Error("Access Denied");
                             }
                             if (key.name.startsWith('TEST_')) {
@@ -2799,6 +2887,7 @@ async function startBot() {
                         const msg = `⚙️ <b>User Management System</b>\n--------------------------------\n👤 <b>Name:</b> ${escapeHtml(cleanName)}\n🖥️ <b>Server:</b> ${escapeHtml(targetServer.name || 'Server')}\n📡 <b>Status:</b> ${statusIcon} ${statusText}\n⏳ <b>Remaining:</b> ${getDaysRemaining(expireDate)}\n⬇️ <b>Used:</b> ${formatBytes(displayUsed)}\n🎁 <b>Limit:</b> ${displayLimit ? formatBytes(displayLimit) : 'Unlimited'}\n📅 <b>Expire:</b> ${escapeHtml(expireDate)}\n\n[${bar}] ${percent.toFixed(1)}%`;
                         bot.sendMessage(chatId, msg, { parse_mode: 'HTML', reply_markup: { inline_keyboard: [
                             [{ text: "⏳ Extend / Renew", callback_data: `rext_${srvIdx}_${key.id}` }],
+                            [{ text: "🔄 Switch Server", callback_data: `swk_${getOrCreateSsconfToken(targetServer.url, key.id)}` }],
                             [{ text: "🗑️ Delete User", callback_data: `rdel_${srvIdx}_${key.id}` }]
                         ] } });
                     } catch (e) { bot.sendMessage(chatId, "Error fetching details"); }
