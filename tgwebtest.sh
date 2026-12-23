@@ -1147,6 +1147,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 let finalAccessUrl = formatAccessUrl(key.accessUrl); 
                 if(cleanDisplayName) finalAccessUrl = `${finalAccessUrl.split('#')[0]}#${encodeURIComponent(cleanDisplayName)}`;
                 const hiddifySubUrl = key._subUrl || `${window.location.origin}/sub/${key._srvIndex || 0}/${key.id}`;
+                const outlineCopyUrl = (key._ssconfUrl || finalAccessUrl).replace(/'/g, '%27');
                 const limitText = displayLimit > 0 ? formatBytes(displayLimit) : 'Unlimited';
                 const serverUrlEnc = encodeURIComponent(serverUrl);
 
@@ -1192,7 +1193,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                             <button onclick="deleteKey('${key.id}', '${serverUrlEnc}')" class="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition" title="Delete Key"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
                         </div>
                         <div class="flex items-center gap-1.5">
-                            <button onclick="copyKey('${finalAccessUrl}', 'Outline Key Copied')" class="flex items-center px-2.5 py-2 bg-slate-900 hover:bg-indigo-600 text-white rounded-xl text-[11px] font-bold transition shadow-xs" title="Copy Outline ss:// Key">
+                            <button onclick="copyKey('${outlineCopyUrl}', 'Outline Key Copied')" class="flex items-center px-2.5 py-2 bg-slate-900 hover:bg-indigo-600 text-white rounded-xl text-[11px] font-bold transition shadow-xs" title="Copy Outline ssconf:// Key">
                                 <i data-lucide="copy" class="w-3 h-3 mr-1"></i> Outline
                             </button>
                             <button onclick="copyKey('${hiddifySubUrl}', 'Hiddify Link Copied')" class="flex items-center px-2.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-[11px] font-bold transition shadow-xs" title="Copy Hiddify Subscription Link">
