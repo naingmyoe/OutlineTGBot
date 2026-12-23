@@ -293,9 +293,9 @@ cat << 'HTML' > /var/www/html/mini/index.html
             if (manual && icon) icon.classList.add('animate-spin');
             try {
                 me = await apiFetch('/api/mini/me');
-                document.getElementById('user-badge').textContent = me.isAdmin ? `👑 Admin · ${me.name}` : `👤 ${me.name}`;
-                document.getElementById('label-tab-main').textContent = me.isAdmin ? 'User List' : 'My Keys';
-                if (me.isAdmin) document.getElementById('admin-filters').classList.remove('hidden');
+                document.getElementById('user-badge').textContent = me.isAdmin ? `👑 Admin · ${me.name}` : me.reseller ? `🤝 Reseller · ${me.reseller}` : `👤 ${me.name}`;
+                document.getElementById('label-tab-main').textContent = me.isAdmin ? 'User List' : me.reseller ? 'My Users' : 'My Keys';
+                if (me.isAdmin || me.reseller) document.getElementById('admin-filters').classList.remove('hidden');
 
                 const [keys, servers] = await Promise.all([
                     apiFetch('/api/mini/keys'),
@@ -362,6 +362,12 @@ cat << 'HTML' > /var/www/html/mini/index.html
                         <button onclick="deleteKey('${k.token}')" class="py-2 bg-red-50 text-red-600 rounded-xl text-[11px] font-bold">Delete</button>
                     </div>` : '';
 
+                const resellerRow = (!me.isAdmin && k.resold && (k.canSwitch || k.canRename)) ? `
+                    <div class="grid grid-cols-2 gap-2 border-t border-slate-100 pt-3">
+                        ${k.canSwitch ? `<button onclick="openSwitchModalForKey('${k.token}')" class="py-2 bg-indigo-600 text-white rounded-xl text-[11px] font-bold">Switch Server</button>` : ''}
+                        ${k.canRename ? `<button onclick="openRenameModal('${k.token}')" class="py-2 bg-slate-100 text-slate-700 rounded-xl text-[11px] font-bold">Rename</button>` : ''}
+                    </div>` : '';
+
                 return `
                 <article class="bg-white rounded-2xl p-4 border border-slate-200 space-y-3">
                     <div class="flex items-start justify-between gap-2">
@@ -402,6 +408,7 @@ cat << 'HTML' > /var/www/html/mini/index.html
                         ${btn('copy-hiddify', 'copy', 'Copy Hiddify', 'bg-purple-50 text-purple-700')}
                     </div>
                     ${adminRow}
+                    ${resellerRow}
                 </article>`;
             }).join('');
             lucide.createIcons();
@@ -464,6 +471,48 @@ cat << 'HTML' > /var/www/html/mini/index.html
 
             document.getElementById('switch-modal').classList.remove('hidden');
             lucide.createIcons();
+        }
+
+        function openSwitchModalForKey(token) {
+            const k = allKeys.find(x => x.token === token);
+            if (!k) return;
+            const targets = allServers.filter(s => s.online && s.index !== k.serverIndex);
+            if (targets.length === 0) return showToast('No other server available', true);
+            document.getElementById('switch-key-name').textContent = k.name;
+            document.getElementById('switch-current-srv').textContent = k.serverName;
+            document.getElementById('switch-remaining-gb').textContent = k.limitBytes > 0 ? formatBytes(k.remainingBytes) : 'Unlimited';
+            const box = document.getElementById('switch-targets');
+            box.innerHTML = targets.map(s => `<button data-index="${s.index}" class="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-left">${esc(s.name)}</button>`).join('');
+            box.querySelectorAll('button').forEach(b => {
+                b.onclick = () => executeSwitchToTarget(token, Number(b.dataset.index), b.textContent);
+            });
+            document.getElementById('switch-modal').classList.remove('hidden');
+        }
+
+        function openRenameModal(token) {
+            const k = allKeys.find(x => x.token === token);
+            if (!k) return;
+            const wrap = document.createElement('div');
+            wrap.className = 'fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4';
+            wrap.innerHTML = `<div class="bg-white rounded-2xl p-4 w-full max-w-sm space-y-3">
+                <h3 class="text-sm font-bold text-slate-900">User Name ပြောင်းရန်</h3>
+                <input maxlength="40" class="w-full p-2.5 border border-slate-200 rounded-xl text-sm text-slate-900">
+                <div class="grid grid-cols-2 gap-2">
+                    <button data-act="cancel" class="py-2 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold">Cancel</button>
+                    <button data-act="save" class="py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold">Save</button>
+                </div></div>`;
+            const input = wrap.querySelector('input');
+            input.value = k.name;
+            wrap.querySelector('[data-act="cancel"]').onclick = () => wrap.remove();
+            wrap.querySelector('[data-act="save"]').onclick = async () => {
+                try {
+                    await apiFetch('/api/mini/rename-key', { method: 'POST', body: JSON.stringify({ token, name: input.value }) });
+                    wrap.remove();
+                    showToast('✅ Name updated!');
+                    await loadAllData();
+                } catch (err) { showToast(err.message || 'Rename failed', true); }
+            };
+            document.body.appendChild(wrap);
         }
 
         function closeSwitchModal() {
