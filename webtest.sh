@@ -396,6 +396,23 @@ cat << 'EOF' > /var/www/html/admin/index.html
                                 <div id="domain-map-list" class="space-y-2"></div>
                             </div>
 
+                            <!-- AUTO BACKUP (Telegram) -->
+                            <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+                                <h4 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                                    <span class="p-2 bg-indigo-50 text-indigo-600 rounded-lg"><i data-lucide="clock" class="w-4 h-4"></i></span>
+                                    Auto Backup (Telegram Bot)
+                                </h4>
+                                <p class="text-xs text-slate-500">သတ်မှတ်ထားသော ရက်တိုင်း မနက် 2:00 (မြန်မာစံတော်ချိန်) တွင် Admin ထံ Bot မှ backup ပို့ပါမည်။ 0 ထားလျှင် ပိတ်ပါသည်။</p>
+                                <div class="flex flex-col sm:flex-row gap-2">
+                                    <input type="number" id="auto-backup-days" min="0" max="365" step="1" class="flex-1 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500" placeholder="ဘယ်နှရက်တစ်ခါ (ဥပမာ 1, 3, 7)">
+                                    <button type="button" id="btn-auto-save" onclick="saveAutoBackup()" class="w-full sm:w-auto shrink-0 bg-slate-900 hover:bg-indigo-600 text-white px-5 py-2.5 rounded-xl text-xs font-bold transition">Save</button>
+                                </div>
+                                <div id="auto-backup-status" class="text-xs text-slate-600 whitespace-pre-line"></div>
+                                <button type="button" id="btn-backup-test" onclick="testBackup()" class="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-xs font-bold transition">
+                                    <i data-lucide="send" class="w-4 h-4"></i><span>Test Backup ပို့ကြည့်မယ်</span>
+                                </button>
+                            </div>
+
                             <!-- BACKUP & RESTORE (.json) -->
                             <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
                                 <h4 class="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -897,41 +914,14 @@ cat << 'EOF' > /var/www/html/admin/index.html
             return (bytes / Math.pow(1024, i)).toFixed(2) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i];
         }
 
-        async function fetchWithRetry(url, tries = 6) {
-            for (let i = 1; ; i++) {
-                try {
-                    const res = await fetch(url, { cache: 'no-store' });
-                    if (![502, 503, 504].includes(res.status) || i >= tries) return res;
-                } catch (e) {
-                    if (i >= tries) throw e;
-                }
-                await new Promise(r => setTimeout(r, 1500));
-            }
-        }
-
-        async function httpError(res) {
-            const body = await res.text().catch(() => '');
-            return new Error(`HTTP ${res.status} ${body.replace(/<[^>]*>/g, ' ').trim().slice(0, 150)}`);
-        }
-
-        function showServerError(title, detail) {
-            const banner = document.getElementById('session-warning-banner');
-            if (banner) {
-                banner.classList.remove('hidden');
-                banner.querySelector('h4').textContent = title;
-                banner.querySelector('p').textContent = detail;
-            }
-            showToast(title, detail, "error");
-        }
-
         async function fetchServerConfig() {
             try {
-                const res = await fetchWithRetry(`${nodeApi}/config`);
+                const res = await fetch(`${nodeApi}/config`);
                 if (res.status === 401) {
                     showSessionWarning("Session သက်တမ်းကုန်သွားပါသည် — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
                     return false;
                 }
-                if(!res.ok) throw await httpError(res);
+                if(!res.ok) throw new Error("Failed");
                 const config = await res.json();
                 
                 const banner = document.getElementById('session-warning-banner');
@@ -939,6 +929,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
 
                 if (config.panel_user) document.getElementById('sec-new-user').value = config.panel_user;
                 document.getElementById('conf-shop-title').value = config.shop_title || 'UK OUTLINE VPN';
+                loadAutoBackup();
                 document.getElementById('conf-sub-domain').value = config.sub_domain || '';
 
                 try {
@@ -990,8 +981,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 document.getElementById('server-count-badge').innerText = `${serverList.length} Servers`;
                 return true;
             } catch(e) { 
-                console.error(e);
-                showServerError("Config ဖတ်မရပါ", e.message);
+                showSessionWarning("Could not load config from VPS — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
                 return false;
             }
         }
@@ -1426,16 +1416,65 @@ cat << 'EOF' > /var/www/html/admin/index.html
                             btn.innerHTML = originalHTML; btn.disabled = false;
                         }, 1200); 
                     } 
-                } else { throw await httpError(res); }
+                } else { throw new Error("API Error"); }
             } catch (error) { 
-                console.error(error);
-                showServerError("Save မအောင်မြင်ပါ", error.message);
+                showSessionWarning("Could not load config from VPS — Logout လုပ်ပြီး Login ပြန်ဝင်ပါ");
                 btn.innerHTML = originalHTML; btn.disabled = false;
             }
         }
 
+        // *** AUTO BACKUP (Telegram) ***
+        async function backupApi(path, body) {
+            const res = await fetch(`${nodeApi}${path}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
+            const data = await res.json().catch(() => ({}));
+            if (res.status === 401) throw new Error('Session ကုန်သွားပါပြီ၊ Login ပြန်ဝင်ပါ');
+            if (!res.ok) throw new Error(data.error || 'Backend ကို update လုပ်ပြီးပြီလား စစ်ပါ');
+            return data;
+        }
+
+        function renderAutoBackup(s) {
+            document.getElementById('auto-backup-days').value = s.days;
+            const lines = [s.days ? `${s.days} ရက်တစ်ခါ — နောက်တစ်ကြိမ်: ${s.next_run}` : 'Auto Backup ပိတ်ထားပါသည်'];
+            if (s.last_sent) lines.push(`နောက်ဆုံး auto ပို့ခဲ့ချိန်: ${s.last_sent}`);
+            if (s.last_error) lines.push(`⚠️ မအောင်မြင်ပါ: ${s.last_error}`);
+            document.getElementById('auto-backup-status').textContent = lines.join('\n');
+        }
+
+        async function loadAutoBackup() {
+            try { renderAutoBackup(await backupApi('/backup-status')); }
+            catch (e) { document.getElementById('auto-backup-status').textContent = e.message; }
+        }
+
+        async function saveAutoBackup() {
+            const btn = document.getElementById('btn-auto-save');
+            const raw = document.getElementById('auto-backup-days').value.trim();
+            if (raw === '') return showToast('Save Failed', 'ရက်အရေအတွက် ထည့်ပါ', 'error');
+            btn.disabled = true;
+            try {
+                renderAutoBackup(await backupApi('/backup-settings', { days: Number(raw) }));
+                showToast('Saved', 'Auto Backup သိမ်းပြီးပါပြီ');
+            } catch (e) {
+                showToast('Save Failed', e.message, 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function testBackup() {
+            const btn = document.getElementById('btn-backup-test');
+            btn.disabled = true;
+            try {
+                const r = await backupApi('/backup-test', {});
+                showToast('Bot အလုပ်လုပ်ပါသည်', `Admin ${r.sent}/${r.total} ဦးထံ ပို့ပြီးပါပြီ`);
+            } catch (e) {
+                showToast('Test Failed', e.message, 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
         // *** BACKUP & RESTORE (.json) ***
-        const BACKUP_FIELDS = ['api_urls', 'shop_title', 'sub_domain', 'bot_token', 'admin_id', 'admin_username', 'domain_map', 'welcome_msg', 'trial_enabled', 'trial_days', 'trial_gb', 'buttons', 'payments', 'plans', 'reseller_plans', 'resellers'];
+        const BACKUP_FIELDS = ['api_urls', 'shop_title', 'sub_domain', 'bot_token', 'admin_id', 'admin_username', 'domain_map', 'welcome_msg', 'trial_enabled', 'trial_days', 'trial_gb', 'buttons', 'payments', 'plans', 'reseller_plans', 'resellers', 'auto_backup_days'];
 
         async function fetchJson(path) {
             const res = await fetch(`${nodeApi}${path}`);
