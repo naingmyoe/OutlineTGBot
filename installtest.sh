@@ -642,6 +642,143 @@ app.post('/api/change-port', requirePanelAuth, (req, res) => {
     } catch (err) { res.status(500).json({ error: "Failed to write config" }); }
 });
 
+// --- AUTO BACKUP (every N days at 02:00 Myanmar time) + TEST BACKUP ---
+const AUTO_BACKUP_FILE = path.join(__dirname, 'auto_backup_state.json');
+const AUTO_BACKUP_HOUR = 2;
+const AUTO_BACKUP_RETRY_MS = 10 * 60 * 1000;
+let autoBackupState = {};
+let isAutoBackupRunning = false;
+let lastAutoBackupTry = 0;
+try { if (fs.existsSync(AUTO_BACKUP_FILE)) autoBackupState = JSON.parse(fs.readFileSync(AUTO_BACKUP_FILE, 'utf8')); } catch (e) {}
+function saveAutoBackupState() {
+    try { fs.writeFileSync(AUTO_BACKUP_FILE, JSON.stringify(autoBackupState, null, 2)); } catch (e) {}
+}
+
+async function sendBackupToChats(chatIds, title) {
+    loadConfig();
+    if (!bot) throw new Error('Bot မစတင်သေးပါ (Bot Token / Server ကို စစ်ပါ)');
+    const ids = chatIds.map(i => String(i).trim()).filter(Boolean);
+    if (!ids.length) throw new Error('Admin ID မထည့်ရသေးပါ');
+
+    const now = moment().tz('Asia/Yangon');
+    const createdAt = now.format('YYYY-MM-DD HH:mm:ss');
+    const payload = {
+        app: 'vpn-shop', version: 1, created_at: createdAt,
+        files: {
+            config, resellers,
+            claimed_users: claimedUsers, blocked_registry: blockedRegistry,
+            all_users: allUsers, usage_offsets: usageOffsets,
+            key_activity: keyActivity, sub_secret: SUB_SECRET
+        }
+    };
+    const tmpFile = path.join('/tmp', `vpn-shop-backup-${now.format('YYYY-MM-DD_HH-mm-ss-SSS')}.json`);
+    const caption = `💾 <b>${title}</b>\n` +
+        `📅 <b>Date:</b> ${createdAt}\n` +
+        `🖥️ <b>Servers:</b> ${getServers().length} | 📦 <b>Plans:</b> ${(config.plans || []).length}\n` +
+        `🤝 <b>Resellers:</b> ${resellers.length} | 👥 <b>Bot Users:</b> ${allUsers.length}\n` +
+        `🆓 <b>Trial Claimed:</b> ${claimedUsers.length}\n\n` +
+        `⚠️ <i>ဤ .json ဖိုင်ကို သိမ်းဆည်းထားပါ။ VPS အသစ်ပြောင်းလျှင် Admin Panel &gt; Restore Data မှ ပြန်တင်နိုင်ပါသည်။</i>`;
+
+    let sent = 0;
+    let lastError = '';
+    try {
+        fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), { mode: 0o600 });
+        for (const id of ids) {
+            try {
+                await bot.sendDocument(id, tmpFile, { caption, parse_mode: 'HTML' });
+                sent++;
+            } catch (e) { lastError = e.message || 'Error'; }
+        }
+    } finally {
+        try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (e) {}
+    }
+    if (!sent) throw new Error(lastError || 'Backup ပို့မရပါ');
+    return { sent, total: ids.length, createdAt };
+}
+
+function getAdminIds() { return config.admin_id ? String(config.admin_id).split(',') : []; }
+
+function getAutoBackupDays() {
+    const d = parseInt(config.auto_backup_days, 10);
+    return d > 0 ? d : 0;
+}
+
+// next run is recalculated only when the day setting changes
+function syncAutoBackupSchedule() {
+    const days = getAutoBackupDays();
+    if (autoBackupState.days === days) return;
+    const now = moment().tz('Asia/Yangon');
+    autoBackupState.days = days;
+    autoBackupState.next_date = days
+        ? now.clone().add(now.hour() < AUTO_BACKUP_HOUR ? 0 : 1, 'days').format('YYYY-MM-DD')
+        : null;
+    autoBackupState.last_error = null;
+    lastAutoBackupTry = 0;
+    saveAutoBackupState();
+}
+
+async function runAutoBackup() {
+    if (isAutoBackupRunning) return;
+    loadConfig();
+    syncAutoBackupSchedule();
+    if (!autoBackupState.days) return;
+
+    const now = moment().tz('Asia/Yangon');
+    const dueAt = moment.tz(autoBackupState.next_date, 'YYYY-MM-DD', 'Asia/Yangon').hour(AUTO_BACKUP_HOUR);
+    if (now.isBefore(dueAt) || Date.now() - lastAutoBackupTry < AUTO_BACKUP_RETRY_MS) return;
+
+    isAutoBackupRunning = true;
+    lastAutoBackupTry = Date.now();
+    try {
+        const r = await sendBackupToChats(getAdminIds(), 'VPN Shop Auto Backup');
+        autoBackupState.last_sent = r.createdAt;
+        autoBackupState.last_error = null;
+        autoBackupState.next_date = now.clone().add(autoBackupState.days, 'days').format('YYYY-MM-DD');
+    } catch (e) {
+        autoBackupState.last_error = e.message || 'Error';
+        console.error('⚠️ Auto Backup Error:', autoBackupState.last_error);
+    } finally {
+        saveAutoBackupState();
+        isAutoBackupRunning = false;
+    }
+}
+setInterval(runAutoBackup, 30000);
+
+function autoBackupStatus() {
+    syncAutoBackupSchedule();
+    return {
+        days: autoBackupState.days || 0,
+        next_run: autoBackupState.days ? `${autoBackupState.next_date} 02:00` : null,
+        last_sent: autoBackupState.last_sent || null,
+        last_error: autoBackupState.last_error || null
+    };
+}
+
+app.get('/api/backup-status', requirePanelAuth, (req, res) => {
+    loadConfig();
+    res.json(autoBackupStatus());
+});
+
+app.post('/api/backup-settings', requirePanelAuth, (req, res) => {
+    loadConfig();
+    const days = Number(req.body.days);
+    if (!Number.isInteger(days) || days < 0 || days > 365) {
+        return res.status(400).json({ error: 'ရက်အရေအတွက် 0 မှ 365 အထိသာ ထည့်ပါ' });
+    }
+    try {
+        config.auto_backup_days = days;
+        fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
+        res.json(autoBackupStatus());
+    } catch (e) { res.status(500).json({ error: 'သိမ်းမရပါ' }); }
+});
+
+app.post('/api/backup-test', requirePanelAuth, async (req, res) => {
+    loadConfig();
+    try {
+        res.json(await sendBackupToChats(getAdminIds(), 'VPN Shop Test Backup'));
+    } catch (e) { res.status(500).json({ error: e.message || 'Error' }); }
+});
+
 // Bind strictly to 127.0.0.1 so external traffic must go through Nginx
 app.listen(3000, '127.0.0.1', () => console.log('✅ Sync, Proxy & Hiddify Sub Server running on 127.0.0.1:3000'));
 
@@ -1607,43 +1744,10 @@ async function startBot() {
                 if (isAdmin(chatId)) {
                     if (data === 'admin_backup') {
                         ack({ text: "Creating Backup..." });
-                        loadConfig();
-                        const timestamp = moment().tz("Asia/Yangon").format("YYYY-MM-DD_HH-mm-ss");
-                        const createdAt = moment().tz("Asia/Yangon").format("YYYY-MM-DD HH:mm:ss");
-                        const backupPayload = {
-                            app: "vpn-shop",
-                            version: 1,
-                            created_at: createdAt,
-                            files: {
-                                config: config,
-                                resellers: resellers,
-                                claimed_users: claimedUsers,
-                                blocked_registry: blockedRegistry,
-                                all_users: allUsers,
-                                usage_offsets: usageOffsets,
-                                key_activity: keyActivity,
-                                sub_secret: SUB_SECRET
-                            }
-                        };
-                        const tmpFile = path.join('/tmp', `vpn-shop-backup-${timestamp}.json`);
                         try {
-                            fs.writeFileSync(tmpFile, JSON.stringify(backupPayload, null, 2));
-                            const srvCount = getServers().length;
-                            const planCount = (config.plans || []).length;
-                            const resellerCount = resellers.length;
-                            const userCount = allUsers.length;
-                            const trialCount = claimedUsers.length;
-                            const caption = `💾 <b>VPN Shop Full Backup</b>\n` +
-                                `📅 <b>Date:</b> ${createdAt}\n` +
-                                `🖥️ <b>Servers:</b> ${srvCount} | 📦 <b>Plans:</b> ${planCount}\n` +
-                                `🤝 <b>Resellers:</b> ${resellerCount} | 👥 <b>Bot Users:</b> ${userCount}\n` +
-                                `🆓 <b>Trial Claimed:</b> ${trialCount}\n\n` +
-                                `⚠️ <i>ဤ .json ဖိုင်ကို သိမ်းဆည်းထားပါ။ VPS အသစ်ပြောင်းလျှင် Admin Panel &gt; Restore Data မှ ပြန်တင်နိုင်ပါသည်။</i>`;
-                            await bot.sendDocument(chatId, tmpFile, { caption, parse_mode: 'HTML' });
+                            await sendBackupToChats([chatId], 'VPN Shop Full Backup');
                         } catch (e) {
                             bot.sendMessage(chatId, `❌ Backup မအောင်မြင်ပါ: ${escapeHtml(e.message || 'Error')}`, { parse_mode: 'HTML' });
-                        } finally {
-                            try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (e) {}
                         }
                         return;
                     }
