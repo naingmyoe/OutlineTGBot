@@ -13,6 +13,15 @@ if [ "$EUID" -ne 0 ]; then
   exit 1
 fi
 
+
+CONF_FILE=/etc/vpnshop/vpnshop.env
+if [ ! -f "$CONF_FILE" ] || [ ! -x /usr/local/bin/vpnshop-nginx ]; then
+  echo -e "${RED}Backend Installer ကို အရင် run ပါ${NC}"
+  exit 1
+fi
+. "$CONF_FILE"
+SUFFIX=""; [ "$HTTPS_PORT" != 443 ] && SUFFIX=":$HTTPS_PORT"
+
 mkdir -p /var/www/html/admin
 mkdir -p /var/www/html/mini
 rm -rf /var/www/html/admin/index.html
@@ -1336,16 +1345,6 @@ cat << 'EOF' > /var/www/html/admin/index.html
             btn.innerHTML = `<span>Saving...</span>`; btn.disabled = true;
 
             const newPort = document.getElementById('conf-panel-port').value;
-            if(newPort && newPort != currentPort) {
-                try {
-                    await fetch(`${nodeApi}/change-port`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ port: newPort }) });
-                    showToast("Port Changed", `Moved to port ${newPort}. Reloading...`);
-                } catch(e) {
-                    showToast("Error", "Failed to change port", "error");
-                    btn.innerHTML = originalHTML; btn.disabled = false; return;
-                }
-            }
-
             const payload = {
                 api_urls: serverList,
                 shop_title: document.getElementById('conf-shop-title').value.trim(),
@@ -1385,6 +1384,12 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 if(res.ok) { 
                     showToast("Saved & Synced", "Settings updated on VPS"); 
                     if(newPort && newPort != currentPort) {
+                        const portRes = await fetch(`${nodeApi}/change-port`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ port: newPort }) });
+                        if (!portRes.ok) {
+                            showToast("Error", "Failed to change port", "error");
+                            btn.innerHTML = originalHTML; btn.disabled = false; return;
+                        }
+                        showToast("Port Changed", `Moved to port ${newPort}. Reloading...`);
                         setTimeout(() => { window.location.port = newPort; }, 2000);
                     } else { 
                         setTimeout(() => {
@@ -1530,146 +1535,10 @@ cat << 'EOF' > /var/www/html/admin/index.html
 </html>
 EOF
 
-SSL_CERT="/etc/letsencrypt/live/key.outlinevpn.dpdns.org/fullchain.pem"
-SSL_KEY="/etc/letsencrypt/live/key.outlinevpn.dpdns.org/privkey.pem"
-
-if [ -f "$SSL_CERT" ] && [ -f "$SSL_KEY" ]; then
-cat << NGINX > /etc/nginx/sites-available/default
-server {
-    listen 80;
-    server_name key.outlinevpn.dpdns.org _;
-    root /var/www/html;
-    index index.html;
-
-    location /api/ {
-        proxy_pass http://127.0.0.1:3000/api/;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host \$host;
-        proxy_set_header X-Forwarded-For \$remote_addr;
-        proxy_cache_bypass \$http_upgrade;
-    }
-
-    location /sub/ {
-        proxy_pass http://127.0.0.1:3000/sub/;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-    }
-
-    location /ssconf/ {
-        proxy_pass http://127.0.0.1:3000/ssconf/;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-    }
-
-    location /mini/ {
-        alias /var/www/html/mini/;
-        index index.html;
-        try_files \$uri \$uri/ /mini/index.html;
-    }
-
-    location / {
-        try_files \$uri \$uri/ =404;
-    }
-}
-
-server {
-    listen 8443 ssl;
-    server_name key.outlinevpn.dpdns.org _;
-    root /var/www/html;
-    index index.html;
-
-    ssl_certificate $SSL_CERT;
-    ssl_certificate_key $SSL_KEY;
-    ssl_protocols TLSv1.2 TLSv1.3;
-
-    location /api/ {
-        proxy_pass http://127.0.0.1:3000/api/;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host \$host;
-        proxy_set_header X-Forwarded-For \$remote_addr;
-        proxy_cache_bypass \$http_upgrade;
-    }
-
-    location /sub/ {
-        proxy_pass http://127.0.0.1:3000/sub/;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-    }
-
-    location /ssconf/ {
-        proxy_pass http://127.0.0.1:3000/ssconf/;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-    }
-
-    location /mini/ {
-        alias /var/www/html/mini/;
-        index index.html;
-        try_files \$uri \$uri/ /mini/index.html;
-    }
-
-    location / {
-        try_files \$uri \$uri/ =404;
-    }
-}
-NGINX
-else
-cat << NGINX > /etc/nginx/sites-available/default
-server {
-    listen 80;
-    server_name key.outlinevpn.dpdns.org _;
-    root /var/www/html;
-    index index.html;
-
-    location /api/ {
-        proxy_pass http://127.0.0.1:3000/api/;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host \$host;
-        proxy_set_header X-Forwarded-For \$remote_addr;
-        proxy_cache_bypass \$http_upgrade;
-    }
-
-    location /sub/ {
-        proxy_pass http://127.0.0.1:3000/sub/;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-    }
-
-    location /ssconf/ {
-        proxy_pass http://127.0.0.1:3000/ssconf/;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-    }
-
-    location /mini/ {
-        alias /var/www/html/mini/;
-        index index.html;
-        try_files \$uri \$uri/ /mini/index.html;
-    }
-
-    location / {
-        try_files \$uri \$uri/ =404;
-    }
-}
-NGINX
-fi
-
-nginx -t && systemctl restart nginx
+/usr/local/bin/vpnshop-nginx || { echo -e "${RED}Nginx setup failed${NC}"; exit 1; }
 
 echo -e "${GREEN}=== STEP 2 COMPLETE! ===${NC}"
-echo -e "Panel URL: http://$(curl -s ifconfig.me)"
+echo -e "Panel URL: https://$MAIN_DOMAIN$SUFFIX/admin/"
 WEBINSTALLER
 chmod +x /root/webtest.sh
 /root/webtest.sh
