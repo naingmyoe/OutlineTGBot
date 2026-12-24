@@ -460,7 +460,29 @@ function isAdminChat(chatId) {
 }
 function canSellOn(srv, chatId) { return !!srv && (isServerEnabled(srv) || isAdminChat(chatId)); }
 function hasSellableServer(chatId) { return getServers().some(srv => canSellOn(srv, chatId)); }
-const SALES_CLOSED_MSG = "🚫 Purchases are temporarily closed. Please try again later.\n🚫 ယခု ဝယ်ယူခွင့် ယာယီပိတ်ထားပါသည်။ ခဏနေမှ ပြန်ကြိုးစားပါ။";
+// --- WEB မှ ပြင်နိုင်သော စာများ ---
+const BOT_TEXTS = {
+    buy_title: ['ဝယ်ယူရန် - Plan ရွေးခိုင်းစာ', '📅 Choose Plan:'],
+    payment_note: ['ငွေလွှဲရန် မှတ်ချက်', '⚠️ ငွေလွှဲပြီးပါက ပြေစာ (Screenshot) ပို့ပေးပါ။'],
+    slip_received: ['ပြေစာ ရရှိကြောင်း', '📩 Slip Received. Please wait.'],
+    purchase_success: ['ဝယ်ယူမှု အောင်မြင်ကြောင်း', '🎉 Purchase Success!'],
+    renew_success: ['သက်တမ်းတိုး အောင်မြင်ကြောင်း', '✅ သက်တမ်းတိုးပြီးပါပြီ'],
+    sales_closed: ['ရောင်းချမှု ပိတ်ထားကြောင်း', '🚫 Purchases are temporarily closed. Please try again later.\n🚫 ယခု ဝယ်ယူခွင့် ယာယီပိတ်ထားပါသည်။ ခဏနေမှ ပြန်ကြိုးစားပါ။'],
+    no_plans: ['Plan မရှိကြောင်း', '❌ No plans available.'],
+    key_not_found: ['Key မတွေ့ကြောင်း', '❌ Key Not Found! (ဝယ်ယူထားသော Key မတွေ့ပါ)'],
+    account_not_found: ['Account မတွေ့ကြောင်း', '❌ Account Not Found (Package မတွေ့ပါ)'],
+    switch_prompt: ['Server ပြောင်းရန် ညွှန်ကြားစာ', '🔄 Server ပြောင်းလဲရန် အောက်ပါ Mini Web ခလုတ်ကို နှိပ်ပါ:'],
+    trial_server: ['Trial - Server ရွေးခိုင်းစာ', '🖥️ Select Server for Trial:'],
+    trial_claimed: ['Trial ယူပြီးသားဖြစ်ကြောင်း', '⚠️ You have already claimed a trial key.'],
+    support_title: ['Support - Admin ရွေးခိုင်းစာ', '🆘 Select an Admin:'],
+    no_contact: ['Support မသတ်မှတ်ရသေးကြောင်း', '⚠️ Contact not configured.'],
+    button_off: ['ပိတ်ထားသော ခလုတ်ကို နှိပ်လျှင်', '⚠️ ဤလုပ်ဆောင်ချက်ကို ယခု ပိတ်ထားပါသည်။']
+};
+function botText(key) {
+    const custom = String((config.texts || {})[key] || '').trim();
+    return custom || BOT_TEXTS[key][1];
+}
+function buttonOff(key) { return Array.isArray(config.buttons_off) && config.buttons_off.includes(key); }
 
 // --- PANEL SESSION & AUTH HELPERS ---
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 1 day
@@ -840,11 +862,11 @@ app.post('/api/mini/buy', requireMiniAuth, async (req, res) => {
     const p = (config.plans || [])[Number(req.body.planIndex)];
     const srv = getServers()[Number(req.body.serverIndex)];
     if (!bot || !p || !srv) return res.status(400).json({ error: 'Package or server not found' });
-    if (!canSellOn(srv, chatId)) return res.status(403).json({ error: SALES_CLOSED_MSG });
+    if (!canSellOn(srv, chatId)) return res.status(403).json({ error: botText('sales_closed') });
     const sName = srv.name || 'Server';
     const payTxt = (config.payments || []).map(x => `▪️ ${escapeHtml(x.name)}: <code>${escapeHtml(x.num)}</code> (${escapeHtml(x.owner)})`).join('\n');
     try {
-        await bot.sendMessage(chatId, `✅ <b>Plan:</b> ${p.days} Days (${p.gb}GB)\n${flagOf(sName)} <b>Server:</b> ${escapeHtml(sName)}\n💰 <b>Price:</b> ${p.price} Ks\n\n💸 <b>Payments:</b>\n${payTxt}\n\n⚠️ ငွေလွှဲပြီးပါက ပြေစာ (Screenshot) ပို့ပေးပါ။`, { parse_mode: 'HTML' });
+        await bot.sendMessage(chatId, `✅ <b>Plan:</b> ${p.days} Days (${p.gb}GB)\n${flagOf(sName)} <b>Server:</b> ${escapeHtml(sName)}\n💰 <b>Price:</b> ${p.price} Ks\n\n💸 <b>Payments:</b>\n${payTxt}\n\n${escapeHtml(botText('payment_note'))}`, { parse_mode: 'HTML' });
     } catch (e) {
         return res.status(502).json({ error: 'Bot could not send the payment message' });
     }
@@ -1134,7 +1156,7 @@ app.post('/api/mini/redeem-new', requireMiniAuth, async (req, res) => {
     const serverIndex = Number(req.body.serverIndex);
     const srv = getServers()[serverIndex];
     if (!srv) return res.status(400).json({ error: 'Server မတွေ့ပါ' });
-    if (!canSellOn(srv, userId)) return res.status(403).json({ error: SALES_CLOSED_MSG });
+    if (!canSellOn(srv, userId)) return res.status(403).json({ error: botText('sales_closed') });
     let used;
     try {
         used = claimCode(userId, req.body.code, `New key (${srv.name || 'Server'})`);
@@ -1159,7 +1181,7 @@ app.post('/api/mini/renew-code', requireMiniAuth, async (req, res) => {
         used = claimCode(userId, req.body.code, `Renew key #${key.id}`);
         const r = await applyRenewal(serverUrl, key.id, used.gb, used.days);
         const info = `👤 ${escapeHtml(r.name)}\n📅 New Expire: ${r.newDate}\n📦 Data: ${used.gb} GB`;
-        tellUserAndAdmins(userId, `✅ <b>သက်တမ်းတိုးပြီးပါပြီ</b>\n${info}`, `🎟️ <b>CODE REDEEMED (Renew)</b>\n${info}\n🔑 <code>${used.code}</code>`);
+        tellUserAndAdmins(userId, `<b>${escapeHtml(botText('renew_success'))}</b>\n${info}`, `🎟️ <b>CODE REDEEMED (Renew)</b>\n${info}\n🔑 <code>${used.code}</code>`);
         res.json({ success: true, expireDate: r.newDate });
     } catch (e) {
         if (used) releaseCode(used.code);
@@ -1177,7 +1199,7 @@ app.post('/api/mini/renew-pay', requireMiniAuth, async (req, res) => {
         if (!own || getResellerOf(chatId)) throw httpError(403, 'ကိုယ်ပိုင် Key အတွက်သာ ရပါသည်');
         const keyName = (key.name || '').split('|')[0].replace(/🔴\s*(\[BLOCKED\]\s*)?|\[ID:\d+\]/g, '').trim();
         const payTxt = (config.payments || []).map(x => `▪️ ${escapeHtml(x.name)}: <code>${escapeHtml(x.num)}</code> (${escapeHtml(x.owner)})`).join('\n');
-        await bot.sendMessage(chatId, `🔄 <b>သက်တမ်းတိုး:</b> ${escapeHtml(keyName)}\n✅ <b>Plan:</b> ${p.days} Days (${p.gb}GB)\n💰 <b>Price:</b> ${p.price} Ks\n\n💸 <b>Payments:</b>\n${payTxt}\n\n⚠️ ငွေလွှဲပြီးပါက ပြေစာ (Screenshot) ပို့ပေးပါ။`, { parse_mode: 'HTML' });
+        await bot.sendMessage(chatId, `🔄 <b>သက်တမ်းတိုး:</b> ${escapeHtml(keyName)}\n✅ <b>Plan:</b> ${p.days} Days (${p.gb}GB)\n💰 <b>Price:</b> ${p.price} Ks\n\n💸 <b>Payments:</b>\n${payTxt}\n\n${escapeHtml(botText('payment_note'))}`, { parse_mode: 'HTML' });
         const server = getServers().find(x => x.url === serverUrl);
         userStates[chatId] = {
             status: 'WAITING_SLIP', plan: p, type: 'RENEW', name: keyName, username: req.tgUser.username,
@@ -1217,6 +1239,18 @@ app.post('/api/redeem-codes/delete', requirePanelAuth, (req, res) => {
     delete redeemCodes[String(req.body.code || '')];
     try { saveRedeemCodes(); } catch (e) { return res.status(500).json({ error: 'ဖျက်မရပါ' }); }
     res.json({ success: true });
+});
+
+app.get('/api/bot-texts', requirePanelAuth, (req, res) => {
+    loadConfig();
+    res.json(Object.entries(BOT_TEXTS).map(([key, [label, def]]) => ({ key, label, def, value: (config.texts || {})[key] || '' })));
+});
+
+app.post('/api/restart-bot', requirePanelAuth, (req, res) => {
+    loadConfig();
+    if (!config.bot_token) return res.status(400).json({ error: 'Bot Token မထည့်ရသေးပါ' });
+    res.json({ success: true });
+    scheduleBotRestart(500);
 });
 
 // --- PANEL AUTHENTICATION (CROSS-BROWSER VPS SYNCED) ---
@@ -2052,24 +2086,37 @@ async function startBot() {
         }
 
         // --- Reply Keyboard sends plain button so clicking it triggers Inline web_app button (passes tg.initData!) ---
+        function menuRows(rows) {
+            return rows.map(row => row.filter(b => !buttonOff(b.key)).map(b => ({ text: b.text }))).filter(row => row.length);
+        }
+        const btn = key => ({ key, text: BTN[key] });
+
         function getMainMenu(userId) {
-            let kb = []; let row1 = [];
-            if (TRIAL_ENABLED) row1.push({ text: BTN.trial });
-            row1.push({ text: BTN.buy }); kb.push(row1);
-            kb.push([{ text: BTN.mykey }, { text: BTN.info }]);
-            kb.push([{ text: BTN.switch_server }]);
-            kb.push([{ text: BTN.reseller }, { text: BTN.support }]);
+            const rows = [
+                TRIAL_ENABLED ? [btn('trial'), btn('buy')] : [btn('buy')],
+                [btn('mykey'), btn('info')],
+                [btn('switch_server')],
+                [btn('reseller'), btn('support')]
+            ];
+            const kb = menuRows(rows);
             if (isAdmin(userId)) kb.unshift([{ text: "👮‍♂️ Admin Panel" }]);
-            return kb;
+            return kb.length ? kb : [[{ text: '/start' }]];
         }
 
         function getResellerMenu(username, balance) {
-            return [
-                [{ text: `${BTN.resell_buy} (${balance} Ks)` }],
-                [{ text: BTN.resell_create }, { text: BTN.resell_extend }],
-                [{ text: BTN.switch_server }],
-                [{ text: BTN.resell_users }, { text: BTN.resell_logout }]
-            ];
+            return menuRows([
+                [{ key: 'resell_buy', text: `${BTN.resell_buy} (${balance} Ks)` }],
+                [btn('resell_create'), btn('resell_extend')],
+                [btn('switch_server')],
+                [btn('resell_users'), { key: 'resell_logout', text: BTN.resell_logout }]
+            ]);
+        }
+
+        // ဖုန်းထဲက keyboard အဟောင်းမှ ပိတ်ထားသော ခလုတ်ကို နှိပ်လျှင်
+        function pressedOffButton(text, isReseller) {
+            const keys = isReseller ? ['resell_buy', 'resell_create', 'resell_extend', 'resell_users', 'switch_server']
+                : ['trial', 'buy', 'mykey', 'info', 'switch_server', 'reseller', 'support'];
+            return keys.some(k => buttonOff(k) && (k === 'resell_buy' ? text.startsWith(BTN[k]) : text === BTN[k]));
         }
 
         bot.onText(/\/start/, (msg) => {
@@ -2280,7 +2327,7 @@ async function startBot() {
                     if (!canSellOn(getServers()[serverIndex], chatId)) {
                         delete userStates[chatId];
                         saveUserStates();
-                        return bot.sendMessage(chatId, SALES_CLOSED_MSG);
+                        return bot.sendMessage(chatId, botText('sales_closed'));
                     }
                     const customerName = text.trim().replace(/\|/g, '');
                     delete userStates[chatId];
@@ -2349,6 +2396,9 @@ async function startBot() {
                     return bot.sendMessage(chatId, "⚠️ Reseller account no longer exists.", { reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true } });
                 }
 
+                if (pressedOffButton(text, true)) {
+                    return bot.sendMessage(chatId, botText('button_off'), { reply_markup: { keyboard: getResellerMenu(rUser, reseller.balance), resize_keyboard: true } });
+                }
                 if (text === BTN.resell_logout) {
                     delete resellerSessions[chatId];
                     saveResellerSessions();
@@ -2424,6 +2474,10 @@ async function startBot() {
                 return;
             }
 
+            if (!resellerSessions[chatId] && pressedOffButton(text, false)) {
+                return bot.sendMessage(chatId, botText('button_off'), { reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true } });
+            }
+
             if (text === BTN.reseller) {
                 userStates[chatId] = { status: 'RESELLER_LOGIN_USER' };
                 saveUserStates();
@@ -2432,10 +2486,10 @@ async function startBot() {
 
             if (text === BTN.trial) {
                 if (!TRIAL_ENABLED) return bot.sendMessage(chatId, "⚠️ Free Trial is currently disabled.");
-                if (claimedUsers.includes(chatId)) return bot.sendMessage(chatId, "⚠️ You have already claimed a trial key.");
+                if (claimedUsers.includes(chatId)) return bot.sendMessage(chatId, botText('trial_claimed'));
                 const srvKb = getServerKeyboard('trial_srv', chatId);
-                if (srvKb.length === 0) return bot.sendMessage(chatId, getServers().length > 0 ? SALES_CLOSED_MSG : "❌ No servers configured.");
-                bot.sendMessage(chatId, "🖥️ <b>Select Server for Trial:</b>", {
+                if (srvKb.length === 0) return bot.sendMessage(chatId, getServers().length > 0 ? botText('sales_closed') : "❌ No servers configured.");
+                bot.sendMessage(chatId, `<b>${escapeHtml(botText('trial_server'))}</b>`, {
                     parse_mode: 'HTML',
                     reply_markup: { inline_keyboard: srvKb }
                 });
@@ -2443,10 +2497,10 @@ async function startBot() {
             }
 
             if (text === BTN.buy) {
-                if (!config.plans || config.plans.length === 0) return bot.sendMessage(chatId, "❌ No plans available.");
-                if (getServers().length > 0 && !hasSellableServer(chatId)) return bot.sendMessage(chatId, SALES_CLOSED_MSG);
+                if (!config.plans || config.plans.length === 0) return bot.sendMessage(chatId, botText('no_plans'));
+                if (getServers().length > 0 && !hasSellableServer(chatId)) return bot.sendMessage(chatId, botText('sales_closed'));
                 const keyboard = config.plans.map((p, i) => [{ text: `${p.days} Days - ${p.gb}GB - ${p.price}Ks`, callback_data: `buy_${i}` }]);
-                bot.sendMessage(chatId, "📅 <b>Choose Plan:</b>", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
+                bot.sendMessage(chatId, `<b>${escapeHtml(botText('buy_title'))}</b>`, { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                 return;
             }
 
@@ -2454,7 +2508,7 @@ async function startBot() {
             if (text === BTN.switch_server) {
                 const miniUrl = getMiniAppUrl();
                 if (miniUrl) {
-                    return bot.sendMessage(chatId, "🔄 <b>Server ပြောင်းလဲရန် အောက်ပါ Mini Web ခလုတ်ကို နှိပ်ပါ:</b>", {
+                    return bot.sendMessage(chatId, `<b>${escapeHtml(botText('switch_prompt'))}</b>`, {
                         parse_mode: 'HTML',
                         reply_markup: { inline_keyboard: [[{ text: "🚀 Open Mini Web", web_app: { url: miniUrl } }]] }
                     });
@@ -2463,7 +2517,7 @@ async function startBot() {
                 try {
                     const results = await findKeyByTelegramId(chatId);
                     if (!results || results.length === 0) {
-                        return bot.sendMessage(chatId, "❌ <b>Key Not Found!</b> (ဝယ်ယူထားသော Key မတွေ့ပါ)", { parse_mode: 'HTML' });
+                        return bot.sendMessage(chatId, botText('key_not_found'));
                     }
                     let kb = [];
                     results.forEach(({ key, serverUrl, serverName }) => {
@@ -2491,7 +2545,7 @@ async function startBot() {
                 bot.sendMessage(chatId, "🔎 Searching your key...");
                 try {
                     const results = await findKeyByTelegramId(chatId);
-                    if (!results || results.length === 0) return bot.sendMessage(chatId, "❌ <b>Key Not Found!</b> (ဝယ်ယူထားသော Key မတွေ့ပါ)", { parse_mode: 'HTML' });
+                    if (!results || results.length === 0) return bot.sendMessage(chatId, botText('key_not_found'));
 
                     for (const res of results) {
                         const { key, serverUrl, serverName } = res;
@@ -2512,7 +2566,7 @@ async function startBot() {
                 bot.sendMessage(chatId, "🔎 Checking Package Status...");
                 try {
                     const results = await findKeyByTelegramId(chatId);
-                    if (!results || results.length === 0) return bot.sendMessage(chatId, "❌ <b>Account Not Found</b> (Package မတွေ့ပါ)", { parse_mode: 'HTML' });
+                    if (!results || results.length === 0) return bot.sendMessage(chatId, botText('account_not_found'));
 
                     for (const res of results) {
                         const { key, metrics, serverName } = res;
@@ -2546,8 +2600,8 @@ async function startBot() {
                 const adminUsers = config.admin_username ? config.admin_username.split(',') : [];
                 const keyboard = [];
                 adminUsers.forEach(u => { let cleanUser = u.trim().replace('@', ''); if (cleanUser) keyboard.push([{ text: `💬 Chat with ${cleanUser}`, url: `https://t.me/${cleanUser}` }]); });
-                if (keyboard.length > 0) bot.sendMessage(chatId, "🆘 <b>Select an Admin:</b>", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
-                else bot.sendMessage(chatId, "⚠️ Contact not configured.");
+                if (keyboard.length > 0) bot.sendMessage(chatId, `<b>${escapeHtml(botText('support_title'))}</b>`, { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
+                else bot.sendMessage(chatId, botText('no_contact'));
                 return;
             }
 
@@ -2782,7 +2836,7 @@ async function startBot() {
                     const rUser = resellerSessions[chatId];
                     if (!rUser) return bot.sendMessage(chatId, "❌ Session Expired.");
                     const serverIndex = parseInt(data.split('_')[1], 10);
-                    if (!canSellOn(getServers()[serverIndex], chatId)) return bot.sendMessage(chatId, SALES_CLOSED_MSG);
+                    if (!canSellOn(getServers()[serverIndex], chatId)) return bot.sendMessage(chatId, botText('sales_closed'));
                     if (!userStates[chatId] || userStates[chatId].status !== 'RESELLER_SELECT_SERVER') {
                         return bot.sendMessage(chatId, "❌ Flow Error. Please start over.");
                     }
@@ -2800,7 +2854,7 @@ async function startBot() {
                     const planIdx = parseInt(data.split('_')[1], 10);
                     const srvKb = getServerKeyboard(`buy_srv_${planIdx}`, chatId);
                     if (srvKb.length === 0) {
-                        return bot.sendMessage(chatId, getServers().length > 0 ? SALES_CLOSED_MSG : "❌ No servers configured yet.");
+                        return bot.sendMessage(chatId, getServers().length > 0 ? botText('sales_closed') : "❌ No servers configured yet.");
                     }
                     bot.sendMessage(chatId, "🖥️ <b>Select Server:</b>", {
                         parse_mode: 'HTML',
@@ -2819,7 +2873,7 @@ async function startBot() {
                     if (!p || !servers[serverIdx]) {
                         return bot.sendMessage(chatId, "❌ Plan or Server not found.");
                     }
-                    if (!canSellOn(servers[serverIdx], chatId)) return bot.sendMessage(chatId, SALES_CLOSED_MSG);
+                    if (!canSellOn(servers[serverIdx], chatId)) return bot.sendMessage(chatId, botText('sales_closed'));
                     const sName = servers[serverIdx].name || "Server";
 
                     let payTxt = "";
@@ -2836,7 +2890,7 @@ async function startBot() {
                     };
                     saveUserStates();
                     bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
-                    bot.sendMessage(chatId, `✅ <b>Plan:</b> ${p.days} Days (${p.gb}GB)\n🖥️ <b>Server:</b> ${escapeHtml(sName)}\n💰 <b>Price:</b> ${p.price} Ks\n\n💸 <b>Payments:</b>\n${payTxt}\n⚠️ ငွေလွှဲပြီးပါက ပြေစာ (Screenshot) ပို့ပေးပါ။`, { parse_mode: 'HTML' });
+                    bot.sendMessage(chatId, `✅ <b>Plan:</b> ${p.days} Days (${p.gb}GB)\n🖥️ <b>Server:</b> ${escapeHtml(sName)}\n💰 <b>Price:</b> ${p.price} Ks\n\n💸 <b>Payments:</b>\n${payTxt}\n${escapeHtml(botText('payment_note'))}`, { parse_mode: 'HTML' });
                     return;
                 }
 
@@ -3238,7 +3292,7 @@ async function startBot() {
                         if (orderSnapshot.type === 'RENEW') {
                             try {
                                 const r = await applyRenewal(orderSnapshot.renewServerUrl, orderSnapshot.renewKeyId, plan.gb, plan.days);
-                                bot.sendMessage(buyerId, `✅ <b>သက်တမ်းတိုးပြီးပါပြီ</b>\n\n👤 ${escapeHtml(r.name)}\n📅 New Expire: ${r.newDate}\n📦 Data: ${plan.gb} GB`, { parse_mode: 'HTML' });
+                                bot.sendMessage(buyerId, `<b>${escapeHtml(botText('renew_success'))}</b>\n\n👤 ${escapeHtml(r.name)}\n📅 New Expire: ${r.newDate}\n📦 Data: ${plan.gb} GB`, { parse_mode: 'HTML' });
                             } catch (e) {
                                 userStates[buyerId] = orderSnapshot;
                                 saveUserStates();
@@ -3259,7 +3313,7 @@ async function startBot() {
                             let ssconfUrl = getSsconfUrl(createdData._serverUrl, createdData.id, cleanN);
                             let subUrl = getHiddifySubUrl(createdData._serverUrl, createdData.id);
 
-                            const header = `🎉 <b>Purchase Success!</b>\n\n👤 Name: ${escapeHtml(name)}\n🖥️ Server: ${escapeHtml(createdData._serverName)}\n📅 Expire: ${expireDate}`;
+                            const header = `<b>${escapeHtml(botText('purchase_success'))}</b>\n\n👤 Name: ${escapeHtml(name)}\n🖥️ Server: ${escapeHtml(createdData._serverName)}\n📅 Expire: ${expireDate}`;
                             bot.sendMessage(buyerId, formatDualKeyMessage(header, outlineUrl, subUrl, ssconfUrl), { parse_mode: 'HTML' });
                         } catch (e) {
                             userStates[buyerId] = orderSnapshot;
@@ -3425,7 +3479,7 @@ async function startBot() {
             const chatId = msg.chat.id;
             if (userStates[chatId] && userStates[chatId].status === 'WAITING_SLIP') {
                 const { plan, name, type, targetServerName } = userStates[chatId];
-                bot.sendMessage(chatId, "📩 Slip Received. Please wait.");
+                bot.sendMessage(chatId, botText('slip_received'));
                 ADMIN_IDS.forEach(adminId => {
                     bot.sendPhoto(adminId, msg.photo[msg.photo.length - 1].file_id, {
                         caption: `💰 Order: ${name} (ID: ${chatId})\n📦 ${plan.days}D / ${plan.gb}GB\n🖥️ Server: ${targetServerName}\nType: ${type}`,
