@@ -818,13 +818,25 @@ app.get('/api/mini/me', requireMiniAuth, (req, res) => {
     res.json({ id: req.tgUser.id, name: req.tgUser.first_name || '', isAdmin: req.isAdmin, reseller: getResellerOf(req.tgUser.id) });
 });
 
+app.get('/api/mini/plans', requireMiniAuth, (req, res) => {
+    loadConfig();
+    const pick = list => (list || []).map(p => ({ days: p.days, gb: p.gb, price: p.price }));
+    const reseller = getResellerOf(req.tgUser.id);
+    const resellerPlans = (config.reseller_plans && config.reseller_plans.length) ? config.reseller_plans : config.plans;
+    res.json({
+        plans: reseller ? [] : pick(config.plans),
+        resellerPlans: (reseller || req.isAdmin) ? pick(resellerPlans) : []
+    });
+});
+
 app.get('/api/mini/servers', requireMiniAuth, async (req, res) => {
     const servers = getServers();
     const out = await Promise.all(servers.map(async (s, idx) => {
         if (!req.isAdmin && !isServerEnabled(s)) return null;
         try {
+            const started = Date.now();
             const kRes = await axiosClient.get(`${s.url}/access-keys`);
-            return { index: idx, name: s.name || `Server ${idx + 1}`, online: true, enabled: isServerEnabled(s), keyCount: (kRes.data.accessKeys || []).length };
+            return { ping: Date.now() - started, index: idx, name: s.name || `Server ${idx + 1}`, online: true, enabled: isServerEnabled(s), keyCount: (kRes.data.accessKeys || []).length };
         } catch (e) {
             return { index: idx, name: s.name || `Server ${idx + 1}`, online: false, enabled: isServerEnabled(s), keyCount: 0 };
         }
