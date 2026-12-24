@@ -65,6 +65,11 @@ cat << 'HTML' > /var/www/html/mini/index.html
                 <p id="user-badge" class="text-[11px] font-semibold text-indigo-600">Connecting...</p>
             </div>
         </div>
+        <div class="flex items-center gap-2 ml-auto mr-2">
+            <button id="web-btn" onclick="openPanel()" class="hidden px-3 py-2 bg-indigo-50 text-indigo-700 rounded-xl text-xs font-bold flex items-center gap-1.5">
+                <i data-lucide="monitor" class="w-4 h-4"></i> Web
+            </button>
+        </div>
         <button onclick="loadAllData(true)" class="p-2 bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-600 rounded-xl transition">
             <i data-lucide="refresh-cw" id="refresh-icon" class="w-4 h-4"></i>
         </button>
@@ -101,7 +106,7 @@ cat << 'HTML' > /var/www/html/mini/index.html
             <div id="keys-container" class="space-y-3"></div>
 
         <!-- PLAY STORE DOWNLOAD LINKS -->
-        <section class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-2.5">
+        <section id="downloads" class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-2.5">
             <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400">App Downloads (Google Play)</p>
             <div class="grid grid-cols-2 gap-2">
                 <a href="https://play.google.com/store/apps/details?id=org.outline.android.client" target="_blank" rel="noopener noreferrer"
@@ -125,16 +130,21 @@ cat << 'HTML' > /var/www/html/mini/index.html
                 <p class="font-bold flex items-center gap-1.5">
                     <i data-lucide="info" class="w-4 h-4"></i> Available Servers & Switch
                 </p>
-                <p class="mt-1 text-[11px] text-indigo-700/90">Server ပြောင်းလိုပါက ဤနေရာမှ Switch နှိပ်ပါ။ လက်ကျန် GB နှင့် လက်ကျန်ရက်အတိုင်း အလိုအလျောက် ပြောင်းပေးပါမည်။</p>
+                <p class="mt-1 text-[11px] text-indigo-700/90">Server ပြောင်းလိုပါက နိုင်ငံကိုဖွင့်ပြီး Server ကိုနှိပ်ပါ။ လက်ကျန် GB နှင့် လက်ကျန်ရက်အတိုင်း အလိုအလျောက် ပြောင်းပေးပါမည်။</p>
             </div>
             <div id="servers-container" class="space-y-2.5"></div>
+        </section>
+
+        <!-- TAB 3: PACKAGES -->
+        <section id="tab-packages" class="hidden space-y-3">
+            <div id="plans-container" class="space-y-3"></div>
         </section>
 
     </main>
 
     <!-- BOTTOM TAB BAR -->
     <nav class="fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur-md border-t border-slate-200 px-4 py-2.5 z-30">
-        <div class="max-w-lg mx-auto grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-2xl">
+        <div class="max-w-lg mx-auto grid grid-cols-3 gap-2 bg-slate-100 p-1 rounded-2xl">
             <button onclick="switchTab('main')" id="btn-tab-main" class="tab-btn active py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition">
                 <i data-lucide="users" class="w-4 h-4"></i>
                 <span id="label-tab-main">My Keys</span>
@@ -142,6 +152,10 @@ cat << 'HTML' > /var/www/html/mini/index.html
             <button onclick="switchTab('servers')" id="btn-tab-servers" class="tab-btn py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition">
                 <i data-lucide="server" class="w-4 h-4"></i>
                 <span>Servers</span>
+            </button>
+            <button onclick="switchTab('packages')" id="btn-tab-packages" class="tab-btn py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition">
+                <i data-lucide="package" class="w-4 h-4"></i>
+                <span>Packages</span>
             </button>
         </div>
     </nav>
@@ -281,11 +295,34 @@ cat << 'HTML' > /var/www/html/mini/index.html
         }
 
         function switchTab(tab) {
-            document.getElementById('tab-main').classList.toggle('hidden', tab !== 'main');
-            document.getElementById('tab-servers').classList.toggle('hidden', tab !== 'servers');
-            document.getElementById('btn-tab-main').classList.toggle('active', tab === 'main');
-            document.getElementById('btn-tab-servers').classList.toggle('active', tab === 'servers');
+            ['main', 'servers', 'packages'].forEach(t => {
+                document.getElementById(`tab-${t}`).classList.toggle('hidden', tab !== t);
+                document.getElementById(`btn-tab-${t}`).classList.toggle('active', tab === t);
+            });
             lucide.createIcons();
+        }
+
+        const PANEL_URL = '__PANEL_URL__';
+        function openPanel() {
+            if (tg && tg.initData) tg.openLink(PANEL_URL);
+            else window.open(PANEL_URL, '_blank');
+        }
+
+        function renderPlans(data) {
+            const group = (title, list) => list.length ? `
+                <h2 class="text-sm font-bold text-slate-900">${title}</h2>
+                ${list.map(p => `
+                <div class="bg-white rounded-2xl p-4 border border-slate-200 flex items-center justify-between gap-3">
+                    <div>
+                        <p class="text-sm font-bold text-slate-900">${esc(p.gb)} GB</p>
+                        <p class="text-[11px] text-slate-500">${esc(p.days)} ရက်</p>
+                    </div>
+                    <p class="text-sm font-bold text-indigo-600">${Number(p.price).toLocaleString('en-US')} Ks</p>
+                </div>`).join('')}` : '';
+            const html = group('Packages', data.plans || []) + group('Reseller packages', data.resellerPlans || []);
+            document.getElementById('plans-container').innerHTML = !html
+                ? '<p class="p-8 text-center text-xs text-slate-400">Package မရှိသေးပါ</p>'
+                : html + (me.isAdmin ? '' : '<button onclick="tg && tg.close()" class="w-full py-3 bg-indigo-600 text-white rounded-xl text-sm font-bold">Bot ထဲသို့ ပြန်သွားပြီး ဝယ်မည်</button>');
         }
 
         async function loadAllData(manual = false) {
@@ -296,6 +333,11 @@ cat << 'HTML' > /var/www/html/mini/index.html
                 document.getElementById('user-badge').textContent = me.isAdmin ? `👑 Admin · ${me.name}` : me.reseller ? `🤝 Reseller · ${me.reseller}` : `👤 ${me.name}`;
                 document.getElementById('label-tab-main').textContent = me.isAdmin ? 'User List' : me.reseller ? 'My Users' : 'My Keys';
                 if (me.isAdmin || me.reseller) document.getElementById('admin-filters').classList.remove('hidden');
+                document.getElementById('web-btn').classList.toggle('hidden', !me.isAdmin);
+                document.getElementById('downloads').classList.toggle('hidden', !!me.isAdmin);
+                apiFetch('/api/mini/plans').then(renderPlans).catch(() => {
+                    document.getElementById('plans-container').innerHTML = '<p class="p-8 text-center text-xs text-red-500">Package ယူမရပါ။ Backend installer အသစ်ကို run ပါ</p>';
+                });
 
                 const [keys, servers] = await Promise.all([
                     apiFetch('/api/mini/keys'),
@@ -402,8 +444,8 @@ cat << 'HTML' > /var/www/html/mini/index.html
                     </div>
 
                     <div class="grid grid-cols-2 gap-2">
-                        ${btn('add-outline', 'shield-plus', 'Add to Outline', 'bg-slate-900 text-white')}
-                        ${btn('add-hiddify', 'smartphone', 'Add to Hiddify', 'bg-purple-600 text-white')}
+                        ${me.isAdmin ? '' : btn('add-outline', 'shield-plus', 'Add to Outline', 'bg-slate-900 text-white')}
+                        ${me.isAdmin ? '' : btn('add-hiddify', 'smartphone', 'Add to Hiddify', 'bg-purple-600 text-white')}
                         ${btn('copy-outline', 'copy', 'Copy Outline', 'bg-slate-100 text-slate-800')}
                         ${btn('copy-hiddify', 'copy', 'Copy Hiddify', 'bg-purple-50 text-purple-700')}
                     </div>
@@ -414,6 +456,34 @@ cat << 'HTML' > /var/www/html/mini/index.html
             lucide.createIcons();
         }
 
+        // Server name ထဲက အလံ emoji၊ နိုင်ငံ/မြို့ နာမည်၊ code နဲ့ နိုင်ငံခွဲသည်
+        const COUNTRIES = [
+            ['sg','Singapore','singapore|စင်ကာပူ','SG|SGP'], ['th','Thailand','thai|bangkok|ထိုင်း','TH'],
+            ['id','Indonesia','indonesia|jakarta|jarkata','ID'], ['in','India','india|mumbai|bangalore','IN'],
+            ['au','Australia','australia|sydney','AU'], ['kr','South Korea','korea|seoul','KR'],
+            ['jp','Japan','japan|tokyo|osaka|ဂျပန်','JP'], ['us','United States','united states|america|new york|los angeles','US|USA'],
+            ['gb','United Kingdom','united kingdom|england|london','UK|GB'], ['de','Germany','german|frankfurt','DE'],
+            ['nl','Netherlands','netherlands|amsterdam','NL'], ['fr','France','france|paris','FR'],
+            ['hk','Hong Kong','hong ?kong','HK'], ['tw','Taiwan','taiwan','TW'],
+            ['my','Malaysia','malaysia|kuala lumpur','MY'], ['vn','Vietnam','viet ?nam','VN'],
+            ['mm','Myanmar','myanmar|yangon|မြန်မာ','MM'], ['ca','Canada','canada|toronto','CA'],
+            ['ae','UAE','dubai|emirates','UAE|AE'], ['ph','Philippines','philippines|manila','PH']
+        ];
+        const openGroups = new Set();
+        let groupsReady = false;
+
+        function countryOf(name) {
+            const flag = name.match(/[\u{1F1E6}-\u{1F1FF}]{2}/u);
+            if (flag) {
+                const code = [...flag[0]].map(c => String.fromCharCode(c.codePointAt(0) - 0x1F1E6 + 97)).join('');
+                const hit = COUNTRIES.find(c => c[0] === code);
+                if (hit) return hit;
+            }
+            return COUNTRIES.find(c => new RegExp(c[2], 'i').test(name))
+                || COUNTRIES.find(c => new RegExp(`(^|[^A-Za-z])(${c[3]})($|[^A-Za-z])`).test(name))
+                || ['', 'Other'];
+        }
+
         function renderServers() {
             const box = document.getElementById('servers-container');
             if (allServers.length === 0) {
@@ -421,33 +491,74 @@ cat << 'HTML' > /var/www/html/mini/index.html
                 return;
             }
 
-            const switchableKeys = allKeys.filter(k => k.canSwitch);
+            const mine = new Set(allKeys.filter(k => (k.rawName || '').includes(`[ID:${me.id}]`)).map(k => k.serverIndex));
+            const switchable = allKeys.filter(k => k.canSwitch);
+            const groups = new Map();
+            allServers.forEach(s => {
+                const [code, country] = countryOf(s.name);
+                if (!groups.has(country)) groups.set(country, { code, servers: [] });
+                groups.get(country).servers.push(s);
+            });
+            if (!groupsReady) {
+                groups.forEach((g, country) => { if (g.servers.some(s => mine.has(s.index))) openGroups.add(country); });
+                groupsReady = true;
+            }
+            const canUse = s => s.online && switchable.some(k => k.serverIndex !== s.index);
+            const lock = '<i data-lucide="lock" class="w-4 h-4 text-slate-400"></i>';
 
-            box.innerHTML = allServers.map(s => {
-                const canSwitchToThis = s.online && switchableKeys.some(k => k.serverIndex !== s.index);
-                const switchBtn = canSwitchToThis
-                    ? `<button onclick="openSwitchModalForServer(${s.index}, '${s.name.replace(/'/g, "\\'")}')" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-bold transition">Switch</button>`
-                    : '';
+            box.innerHTML = [...groups].map(([country, g]) => {
+                const open = openGroups.has(country);
+                const current = g.servers.some(s => mine.has(s.index));
+                const locked = !me.isAdmin && !current && !g.servers.some(canUse);
+                const flag = g.code
+                    ? `<img src="https://flagcdn.com/w80/${g.code}.png" alt="" class="w-11 h-11 rounded-full object-cover border border-slate-200">`
+                    : '<div class="w-11 h-11 rounded-full bg-slate-100 flex items-center justify-center"><i data-lucide="globe" class="w-5 h-5 text-slate-500"></i></div>';
+
+                const rows = g.servers.map(s => {
+                    const color = !s.online ? 'bg-red-500' : s.ping > 600 ? 'bg-amber-500' : 'bg-emerald-600';
+                    const label = esc(s.name.replace(/[\u{1F1E6}-\u{1F1FF}]/gu, '').trim() || country);
+                    const extra = me.isAdmin ? `<p class="text-[10px] text-slate-400">${s.keyCount} keys, sales ${s.enabled ? 'on' : 'off'}</p>` : '';
+                    const mark = mine.has(s.index) ? '<i data-lucide="check" class="w-4 h-4 text-blue-600"></i>'
+                        : (!me.isAdmin && !canUse(s)) ? lock : '<span class="w-4"></span>';
+                    return `
+                    <button data-server="${s.index}" class="w-full flex items-center justify-between gap-2 py-3 border-t border-slate-100 text-left">
+                        <div class="min-w-0">
+                            <p class="text-sm text-slate-900 truncate">${label} <span class="text-slate-400">#${s.index + 1}</span></p>
+                            ${extra}
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <span class="w-2 h-2 rounded-full ${color}"></span>
+                            <span class="text-xs text-slate-500">${s.online ? (s.ping ?? '-') + ' ms' : 'Offline'}</span>
+                            ${mark}
+                        </div>
+                    </button>`;
+                }).join('');
 
                 return `
-                <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-3 min-w-0">
-                        <div class="w-10 h-10 rounded-xl shrink-0 ${s.online ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-500'} flex items-center justify-center">
-                            <i data-lucide="server" class="w-5 h-5"></i>
+                <div class="bg-white rounded-2xl border border-slate-200">
+                    <button data-country="${country}" aria-expanded="${open}" class="w-full flex items-center gap-3 p-4 text-left">
+                        ${flag}
+                        <div class="flex-1 min-w-0">
+                            <p class="text-sm font-bold text-slate-900">${country}</p>
+                            <p class="text-[11px] text-slate-400">${g.servers.length} server${g.servers.length > 1 ? 's' : ''}</p>
                         </div>
-                        <div class="min-w-0">
-                            <h4 class="text-sm font-bold text-slate-900 truncate">${s.name}</h4>
-                            <p class="text-[11px] font-semibold ${s.online ? 'text-emerald-600' : 'text-red-500'}">
-                                ${s.online ? '● Online' : '● Offline'} ${me.isAdmin ? `· ${s.keyCount} keys` : ''}
-                            </p>
-                        </div>
-                    </div>
-                    <div class="flex items-center gap-1.5 shrink-0">
-                        ${me.isAdmin ? `<span class="px-2 py-1 rounded-lg text-[10px] font-bold ${s.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}">${s.enabled ? 'SALES ON' : 'OFF'}</span>` : ''}
-                        ${switchBtn}
-                    </div>
+                        ${current ? '<span class="text-xs font-bold text-blue-600">Current</span>' : locked ? lock : ''}
+                        <i data-lucide="${open ? 'chevron-up' : 'chevron-down'}" class="w-5 h-5 text-slate-400"></i>
+                    </button>
+                    ${open ? `<div class="pl-[4.5rem] pr-4 pb-1">${rows}</div>` : ''}
                 </div>`;
             }).join('');
+
+            box.querySelectorAll('[data-country]').forEach(b => b.onclick = () => {
+                const c = b.dataset.country;
+                openGroups.has(c) ? openGroups.delete(c) : openGroups.add(c);
+                renderServers();
+            });
+            box.querySelectorAll('[data-server]').forEach(b => b.onclick = () => {
+                const s = allServers.find(x => x.index === Number(b.dataset.server));
+                if (!s.online) return showToast('Server offline ဖြစ်နေပါသည်', true);
+                openSwitchModalForServer(s.index, s.name);
+            });
             lucide.createIcons();
         }
 
@@ -642,6 +753,8 @@ if (/^(ss|ssconf|hiddify):\/\//i.test(u)) {
 </body>
 </html>
 OPEN
+
+sed -i "s|__PANEL_URL__|https://$MAIN_DOMAIN$SUFFIX/admin/|" /var/www/html/mini/index.html
 
 /usr/local/bin/vpnshop-nginx || { echo -e "${RED}Nginx setup failed${NC}"; exit 1; }
 
