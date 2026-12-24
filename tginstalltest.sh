@@ -441,9 +441,13 @@ function saveSsconfMap() {
 
 function getServers() {
     if (!config.api_urls) return [];
-    return config.api_urls.map(s => {
-        if (typeof s === 'string') return { name: "Server", url: s };
-        return s;
+    const seen = new Set();
+    return config.api_urls.map(s => typeof s === 'string' ? { name: "Server", url: s } : s).filter(s => {
+        let id = String(s.url).trim().replace(/\/+$/, '');
+        try { const p = new URL(id).pathname; if (p.length > 1) id = p; } catch (e) {}
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
     });
 }
 
@@ -839,7 +843,7 @@ app.post('/api/mini/buy', requireMiniAuth, async (req, res) => {
     const sName = srv.name || 'Server';
     const payTxt = (config.payments || []).map(x => `▪️ ${escapeHtml(x.name)}: <code>${escapeHtml(x.num)}</code> (${escapeHtml(x.owner)})`).join('\n');
     try {
-        await bot.sendMessage(chatId, `✅ <b>Plan:</b> ${p.days} Days (${p.gb}GB)\n${flagOf(sName) || '🖥️'} <b>Server:</b> ${escapeHtml(sName)}\n💰 <b>Price:</b> ${p.price} Ks\n\n💸 <b>Payments:</b>\n${payTxt}\n\n⚠️ ငွေလွှဲပြီးပါက ပြေစာ (Screenshot) ပို့ပေးပါ။`, { parse_mode: 'HTML' });
+        await bot.sendMessage(chatId, `✅ <b>Plan:</b> ${p.days} Days (${p.gb}GB)\n${flagOf(sName)} <b>Server:</b> ${escapeHtml(sName)}\n💰 <b>Price:</b> ${p.price} Ks\n\n💸 <b>Payments:</b>\n${payTxt}\n\n⚠️ ငွေလွှဲပြီးပါက ပြေစာ (Screenshot) ပို့ပေးပါ။`, { parse_mode: 'HTML' });
     } catch (e) {
         return res.status(502).json({ error: 'Bot could not send the payment message' });
     }
@@ -860,9 +864,9 @@ app.get('/api/mini/servers', requireMiniAuth, async (req, res) => {
         try {
             const started = Date.now();
             const kRes = await axiosClient.get(`${s.url}/access-keys`);
-            return { ping: Date.now() - started, index: idx, name: s.name || `Server ${idx + 1}`, online: true, enabled: isServerEnabled(s), keyCount: (kRes.data.accessKeys || []).length };
+            return { country: codeOf(s), ping: Date.now() - started, index: idx, name: s.name || `Server ${idx + 1}`, online: true, enabled: isServerEnabled(s), keyCount: (kRes.data.accessKeys || []).length };
         } catch (e) {
-            return { index: idx, name: s.name || `Server ${idx + 1}`, online: false, enabled: isServerEnabled(s), keyCount: 0 };
+            return { country: codeOf(s), index: idx, name: s.name || `Server ${idx + 1}`, online: false, enabled: isServerEnabled(s), keyCount: 0 };
         }
     }));
     res.json(out.filter(Boolean));
@@ -1603,25 +1607,37 @@ function calculateExtendedDate(existingName, addDays) {
     return baseMoment.add(parseInt(addDays, 10), 'days').format('YYYY-MM-DD');
 }
 
-function flagOf(name) {
-    if (/[\u{1F1E6}-\u{1F1FF}]{2}/u.test(name)) return '';
-    const list = [['SG','singapore|စင်ကာပူ'],['TH','thai|bangkok|ထိုင်း'],['ID','indonesia|jakarta|jarkata'],['IN','india|mumbai'],['AU','australia|sydney'],['KR','korea|seoul'],['JP','japan|tokyo|ဂျပန်'],['US','united states|america|\\bUSA?\\b'],['GB','united kingdom|england|london'],['DE','german|frankfurt'],['NL','netherlands|amsterdam'],['FR','france|paris'],['HK','hong ?kong'],['TW','taiwan'],['MY','malaysia'],['VN','viet ?nam'],['CA','canada'],['AE','dubai|emirates'],['PH','philippines']];
-    const hit = list.find(([code, words]) => new RegExp(words, 'i').test(name) || new RegExp(`\\b${code}\\b`).test(name));
-    return hit ? String.fromCodePoint(...[...hit[0]].map(c => 0x1F1E6 + c.charCodeAt(0) - 65)) : '';
+const COUNTRY_LIST = [['SG','Singapore','singapore|စင်ကာပူ'],['TH','Thailand','thai|bangkok|ထိုင်း'],['ID','Indonesia','indonesia|jakarta|jarkata'],['IN','India','india|mumbai'],['AU','Australia','australia|sydney'],['KR','South Korea','korea|seoul'],['JP','Japan','japan|tokyo|ဂျပန်'],['US','United States','united states|america|^US|\\bUSA?\\b'],['GB','United Kingdom','united kingdom|england|london'],['DE','Germany','german|frankfurt'],['NL','Netherlands','netherlands|amsterdam'],['FR','France','france|paris'],['HK','Hong Kong','hong ?kong'],['TW','Taiwan','taiwan'],['MY','Malaysia','malaysia'],['VN','Vietnam','viet ?nam'],['MM','Myanmar','myanmar|yangon'],['CA','Canada','canada'],['AE','UAE','dubai|emirates'],['PH','Philippines','philippines']];
+const toFlag = code => code ? String.fromCodePoint(...[...code].map(c => 0x1F1E6 + c.charCodeAt(0) - 65)) : '🌐';
+function codeOf(srv) {
+    if (srv.country) return srv.country;
+    const name = String(srv.name || '');
+    const flag = name.match(/[\u{1F1E6}-\u{1F1FF}]{2}/u);
+    if (flag) return [...flag[0]].map(c => String.fromCharCode(c.codePointAt(0) - 0x1F1E6 + 65)).join('');
+    const hit = COUNTRY_LIST.find(([code, , words]) => new RegExp(words, 'i').test(name) || new RegExp(`\\b${code}\\b`).test(name));
+    return hit ? hit[0] : '';
 }
+const plainName = (srv, i) => String(srv.name || '').replace(/[\u{1F1E6}-\u{1F1FF}]/gu, '').trim() || `Server ${i + 1}`;
+const flagOf = name => toFlag(codeOf({ name }));
 
-function getServerKeyboard(callbackPrefix, chatId = null) {
-    const servers = getServers();
-    let keyboard = [];
-    let row = [];
-    servers.forEach((srv, index) => {
-        if (!canSellOn(srv, chatId)) return;
-        let sName = srv.name || `Server ${index + 1}`;
-        if (!isServerEnabled(srv)) sName = `🔒 ${sName} (OFF)`;
-        row.push({ text: `${flagOf(sName) || '🖥️'} ${sName}`, callback_data: `${callbackPrefix}_${index}` });
-        if (row.length === 2) { keyboard.push(row); row = []; }
-    });
-    if (row.length > 0) keyboard.push(row);
+// code မပေးရင် နိုင်ငံစာရင်း၊ code ပေးရင် အဲဒီနိုင်ငံထဲက server များ
+function getServerKeyboard(callbackPrefix, chatId = null, code = null) {
+    const list = getServers().map((srv, index) => ({ srv, index, code: codeOf(srv) || 'XX' })).filter(x => canSellOn(x.srv, chatId));
+    let buttons;
+    if (code === null) {
+        buttons = [...new Set(list.map(x => x.code))].map(c => {
+            const country = COUNTRY_LIST.find(x => x[0] === c);
+            return { text: `${country ? toFlag(c) : '🌐'} ${country ? country[1] : 'Other'} (${list.filter(x => x.code === c).length})`, callback_data: `cty|${c}|${callbackPrefix}` };
+        });
+    } else {
+        buttons = list.filter(x => x.code === code).map(({ srv, index }) => ({
+            text: `${code === 'XX' ? '🌐' : toFlag(code)} ${plainName(srv, index)}${isServerEnabled(srv) ? '' : ' 🔒 (OFF)'}`,
+            callback_data: `${callbackPrefix}_${index}`
+        }));
+    }
+    const keyboard = [];
+    for (let i = 0; i < buttons.length; i += 2) keyboard.push(buttons.slice(i, i + 2));
+    if (code !== null) keyboard.push([{ text: '⬅️ Back', callback_data: `cty||${callbackPrefix}` }]);
     return keyboard;
 }
 
@@ -2415,6 +2431,13 @@ async function startBot() {
                 }
             };
 
+            if (data.startsWith('cty|')) {
+                ack();
+                const [, code, prefix] = data.split('|');
+                bot.editMessageReplyMarkup({ inline_keyboard: getServerKeyboard(prefix, chatId, code || null) }, { chat_id: chatId, message_id: q.message.message_id }).catch(() => {});
+                return;
+            }
+
             try {
                 // --- SWITCH SERVER: SELECT TARGET SERVER ---
                 if (data.startsWith('swk_')) {
@@ -2429,7 +2452,7 @@ async function startBot() {
                     servers.forEach((srv, idx) => {
                         if (!canSellOn(srv, chatId)) return;
                         if (String(srv.url).replace(/\/$/, '') === curUrl) return;
-                        row.push({ text: `🖥️ ${srv.name || ("Server " + (idx + 1))}`, callback_data: `swto_${tok}_${idx}` });
+                        row.push({ text: `${toFlag(codeOf(srv))} ${plainName(srv, idx)}`, callback_data: `swto_${tok}_${idx}` });
                         if (row.length === 2) { kb.push(row); row = []; }
                     });
                     if (row.length > 0) kb.push(row);
