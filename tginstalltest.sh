@@ -2007,7 +2007,11 @@ function getServerKeyboard(callbackPrefix, chatId = null, code = null) {
     }
     const keyboard = [];
     for (let i = 0; i < buttons.length; i += 2) keyboard.push(buttons.slice(i, i + 2));
-    if (code !== null) keyboard.push([{ text: '⬅️ Back', callback_data: `cty||${callbackPrefix}` }]);
+    if (code !== null) {
+        keyboard.push([{ text: '⬅️ Back to Countries', callback_data: `cty||${callbackPrefix}` }]);
+    } else if (callbackPrefix === 'admin_srv') {
+        keyboard.push([{ text: '🔙 Back to Admin Panel', callback_data: 'admin_home' }]);
+    }
     return keyboard;
 }
 
@@ -2798,16 +2802,12 @@ async function startBot() {
 
             // --- ADMIN PANEL ---
             if (text === "👮‍♂️ Admin Panel" && isAdmin(chatId)) {
-                const servers = getServers();
-                let keyboard = [
+                const keyboard = [
                     [{ text: "📢 Broadcast Message", callback_data: "admin_broadcast" }],
-                    [{ text: "📊 DATABASE (Total Stats)", callback_data: "admin_db" }],
-                    [{ text: "📂 ALL SERVERS (Show Keys)", callback_data: "admin_all" }],
-                    [{ text: "➕ Add New Reseller", callback_data: "admin_add_reseller" }],
-                    [{ text: "👥 Reseller Users", callback_data: "admin_resellers" }, { text: "💰 Reseller Topup", callback_data: "admin_topup" }],
-                    [{ text: "💾 Backup Data", callback_data: "admin_backup" }, { text: "♻️ Restore Data", callback_data: "admin_restore" }]
+                    [{ text: "📊 DATABASE (Total Sales)", callback_data: "admin_database_menu" }],
+                    [{ text: "📂 ALL SERVERS", callback_data: "admin_servers" }],
+                    [{ text: "👥 RESELLER", callback_data: "admin_reseller_menu" }]
                 ];
-                keyboard.push(...getAdminServerKeyboard());
                 bot.sendMessage(chatId, "🎛 <b>Admin Control Panel</b>\n\nSelect an option to manage:", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                 return;
             }
@@ -2880,7 +2880,10 @@ async function startBot() {
             if (data.startsWith('cty|')) {
                 ack();
                 const [, code, prefix] = data.split('|');
-                bot.editMessageReplyMarkup({ inline_keyboard: getServerKeyboard(prefix, chatId, code || null) }, { chat_id: chatId, message_id: q.message.message_id }).catch(() => {});
+                const keyboard = prefix === 'admin_srv'
+                    ? getAdminServerKeyboard(code || null)
+                    : getServerKeyboard(prefix, chatId, code || null);
+                bot.editMessageReplyMarkup({ inline_keyboard: keyboard }, { chat_id: chatId, message_id: q.message.message_id }).catch(() => {});
                 return;
             }
 
@@ -3083,6 +3086,52 @@ async function startBot() {
                 }
 
                 if (isAdmin(chatId)) {
+                    if (data === 'admin_home') {
+                        ack();
+                        hideMessages(chatId, [q.message.message_id]);
+                        const keyboard = [
+                            [{ text: "📢 Broadcast Message", callback_data: "admin_broadcast" }],
+                            [{ text: "📊 DATABASE (Total Sales)", callback_data: "admin_database_menu" }],
+                            [{ text: "📂 ALL SERVERS", callback_data: "admin_servers" }],
+                            [{ text: "👥 RESELLER", callback_data: "admin_reseller_menu" }]
+                        ];
+                        bot.sendMessage(chatId, "🎛 <b>Admin Control Panel</b>\n\nSelect an option to manage:", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
+                        return;
+                    }
+
+                    if (data === 'admin_servers') {
+                        ack();
+                        hideMessages(chatId, [q.message.message_id]);
+                        const keyboard = getAdminServerKeyboard();
+                        bot.sendMessage(chatId, "📂 <b>ALL SERVERS</b>\n\nနိုင်ငံအလိုက် Server ကိုရွေးချယ်ပါ:", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
+                        return;
+                    }
+
+                    if (data === 'admin_database_menu') {
+                        ack();
+                        hideMessages(chatId, [q.message.message_id]);
+                        const keyboard = [
+                            [{ text: "📊 Total Sales / Statistics", callback_data: "admin_db" }],
+                            [{ text: "💾 Backup Data", callback_data: "admin_backup" }, { text: "♻️ Restore Data", callback_data: "admin_restore" }],
+                            [{ text: "🔙 Back to Admin Panel", callback_data: "admin_home" }]
+                        ];
+                        bot.sendMessage(chatId, "📊 <b>DATABASE</b>\n\nDatabase လုပ်ဆောင်ချက်ကို ရွေးချယ်ပါ:", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
+                        return;
+                    }
+
+                    if (data === 'admin_reseller_menu') {
+                        ack();
+                        hideMessages(chatId, [q.message.message_id]);
+                        const keyboard = [
+                            [{ text: "👥 Reseller Users", callback_data: "admin_resellers" }],
+                            [{ text: "➕ Add New Reseller", callback_data: "admin_add_reseller" }],
+                            [{ text: "💰 Reseller Topup", callback_data: "admin_topup" }],
+                            [{ text: "🔙 Back to Admin Panel", callback_data: "admin_home" }]
+                        ];
+                        bot.sendMessage(chatId, "👥 <b>RESELLER MANAGEMENT</b>\n\nလုပ်ဆောင်ချက်ကို ရွေးချယ်ပါ:", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
+                        return;
+                    }
+
                     if (data === 'admin_backup') {
                         ack({ text: "Creating Backup..." });
                         try {
@@ -3138,11 +3187,16 @@ async function startBot() {
 
                     if (data === 'admin_topup') {
                         ack();
-                        if (!resellers || resellers.length === 0) return bot.sendMessage(chatId, "❌ No resellers found.");
+                        if (!resellers || resellers.length === 0) {
+                            return bot.sendMessage(chatId, "❌ No resellers found.", {
+                                reply_markup: { inline_keyboard: [[{ text: "🔙 Back to Reseller Menu", callback_data: "admin_reseller_menu" }]] }
+                            });
+                        }
                         let keyboard = [];
                         resellers.forEach(r => {
                             keyboard.push([{ text: `💰 ${r.username} (Bal: ${r.balance})`, callback_data: `rtop_${r.username}` }]);
                         });
+                        keyboard.push([{ text: "🔙 Back to Reseller Menu", callback_data: "admin_reseller_menu" }]);
                         bot.sendMessage(chatId, "💰 <b>Select Reseller to Topup:</b>", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                         return;
                     }
@@ -3158,13 +3212,13 @@ async function startBot() {
 
                     if (data === 'admin_resellers' || data === 'admin_rback') {
                         ack();
-                        if (data === 'admin_rback') hideMessages(chatId, [q.message.message_id]);
-                        if (!resellers || resellers.length === 0) return bot.sendMessage(chatId, "❌ No resellers registered.");
+                        hideMessages(chatId, [q.message.message_id]);
                         let keyboard = [];
-                        resellers.forEach(r => {
+                        (resellers || []).forEach(r => {
                             keyboard.push([{ text: `👤 ${r.username} (${r.balance} Ks)`, callback_data: `admin_rmenu_${r.username}` }]);
                         });
-                        bot.sendMessage(chatId, "👥 <b>Select a Reseller to Manage:</b>", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
+                        keyboard.push([{ text: "🔙 Back to Reseller Menu", callback_data: "admin_reseller_menu" }]);
+                        bot.sendMessage(chatId, (resellers && resellers.length ? "👥 <b>Select a Reseller to Manage:</b>" : "❌ Reseller မရှိသေးပါ။\n\nReseller အသစ်ထည့်နိုင်ပါတယ်။"), { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                         return;
                     }
 
@@ -3259,7 +3313,11 @@ async function startBot() {
                         try {
                             const keys = await getAllKeysFromAllServers(k => k.name.includes(`(R-${targetReseller})`));
                             keys.sort((a, b) => parseInt(a.id, 10) - parseInt(b.id, 10));
-                            if (keys.length === 0) return bot.sendMessage(chatId, "❌ No users found for this reseller.");
+                            if (keys.length === 0) {
+                                return bot.sendMessage(chatId, "❌ No users found for this reseller.", {
+                                    reply_markup: { inline_keyboard: [[{ text: "🔙 Back to Reseller Users", callback_data: "admin_resellers" }]] }
+                                });
+                            }
                             const chunkSize = 10;
                             const servers = getServers();
                             for (let i = 0; i < keys.length; i += chunkSize) {
@@ -3275,9 +3333,14 @@ async function startBot() {
                                     const srvIdx = servers.findIndex(s => s.url === k._serverUrl);
                                     if (srvIdx !== -1) kb.push([{ text: btnName, callback_data: `chk_${srvIdx}_${k.id}` }]);
                                 });
+                                if (i + chunkSize >= keys.length) kb.push([{ text: "🔙 Back to Reseller Users", callback_data: "admin_resellers" }]);
                                 await bot.sendMessage(chatId, txt, { parse_mode: 'HTML', reply_markup: { inline_keyboard: kb } });
                             }
-                        } catch (e) { bot.sendMessage(chatId, "Error fetching reseller keys."); }
+                        } catch (e) {
+                            bot.sendMessage(chatId, "Error fetching reseller keys.", {
+                                reply_markup: { inline_keyboard: [[{ text: "🔙 Back to Reseller Users", callback_data: "admin_resellers" }]] }
+                            });
+                        }
                         return;
                     }
 
@@ -3341,6 +3404,12 @@ async function startBot() {
                         try {
                             const keys = await getKeysFromSpecificServer(srvIdx);
                             keys.sort((a, b) => parseInt(a.id, 10) - parseInt(b.id, 10));
+                            if (keys.length === 0) {
+                                return bot.sendMessage(chatId, `📭 <b>${escapeHtml(targetSrv.name || 'Server')}</b> တွင် Key မရှိသေးပါ။`, {
+                                    parse_mode: 'HTML',
+                                    reply_markup: { inline_keyboard: [[{ text: "🔙 Back to All Servers", callback_data: "admin_servers" }]] }
+                                });
+                            }
                             const chunkSize = 10;
                             for (let i = 0; i < keys.length; i += chunkSize) {
                                 const chunk = keys.slice(i, i + chunkSize);
@@ -3353,6 +3422,9 @@ async function startBot() {
                                     if (btnName.length > 20) btnName = btnName.substring(0, 20) + "..";
                                     kb.push([{ text: btnName, callback_data: `chk_${srvIdx}_${k.id}` }]);
                                 });
+                                if (i + chunkSize >= keys.length) {
+                                    kb.push([{ text: "🔙 Back to All Servers", callback_data: "admin_servers" }]);
+                                }
                                 await bot.sendMessage(chatId, txt, { parse_mode: 'HTML', reply_markup: { inline_keyboard: kb } });
                             }
                         } catch (e) { bot.sendMessage(chatId, "Error fetching keys from server."); }
