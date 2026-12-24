@@ -441,13 +441,9 @@ function saveSsconfMap() {
 
 function getServers() {
     if (!config.api_urls) return [];
-    const seen = new Set();
-    return config.api_urls.map(s => typeof s === 'string' ? { name: "Server", url: s } : s).filter(s => {
-        let id = String(s.url).trim().replace(/\/+$/, '');
-        try { const p = new URL(id).pathname; if (p.length > 1) id = p; } catch (e) {}
-        if (seen.has(id)) return false;
-        seen.add(id);
-        return true;
+    return config.api_urls.map(s => {
+        if (typeof s === 'string') return { name: "Server", url: s };
+        return s;
     });
 }
 
@@ -878,6 +874,7 @@ app.get('/api/mini/keys', requireMiniAuth, async (req, res) => {
     const rUser = getResellerOf(req.tgUser.id);
     const today = moment.tz('Asia/Yangon').format('YYYY-MM-DD');
     let list = [];
+    const seenKeys = new Set();
 
     for (let idx = 0; idx < servers.length; idx++) {
         const srv = servers[idx];
@@ -890,6 +887,8 @@ app.get('/api/mini/keys', requireMiniAuth, async (req, res) => {
                 const name = k.name || '';
                 const resold = isResellerKey(name, rUser);
                 if (!req.isAdmin && !name.includes(idTag) && !resold) continue;
+                if (seenKeys.has(k.accessUrl)) continue;
+                seenKeys.add(k.accessUrl);
 
                 const rawUsage = (mRes.data.bytesTransferredByUserId || {})[k.id] || 0;
                 const rawLimit = k.dataLimit ? k.dataLimit.bytes : 0;
@@ -1645,6 +1644,7 @@ async function findKeyByTelegramId(telegramId) {
     const servers = getServers();
     const idTag = `[ID:${telegramId}]`;
     let foundKeys = [];
+    const seenKeys = new Set();
     for (const srv of servers) {
         try {
             const serverUrl = srv.url;
@@ -1652,7 +1652,7 @@ async function findKeyByTelegramId(telegramId) {
                 axiosClient.get(`${serverUrl}/access-keys`),
                 axiosClient.get(`${serverUrl}/metrics/transfer`)
             ]);
-            const matches = kRes.data.accessKeys.filter(k => k.name && k.name.includes(idTag));
+            const matches = kRes.data.accessKeys.filter(k => k.name && k.name.includes(idTag) && !seenKeys.has(k.accessUrl) && seenKeys.add(k.accessUrl));
             for (const key of matches) {
                 foundKeys.push({ key, metrics: mRes.data, serverUrl, serverName: srv.name });
             }
