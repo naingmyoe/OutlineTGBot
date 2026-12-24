@@ -624,7 +624,33 @@ const BOT_TEXTS = {
     trial_claimed: ['Trial ယူပြီးသားဖြစ်ကြောင်း', '⚠️ You have already claimed a trial key.'],
     support_title: ['Support - Admin ရွေးခိုင်းစာ', '🆘 Select an Admin:'],
     no_contact: ['Support မသတ်မှတ်ရသေးကြောင်း', '⚠️ Contact not configured.'],
-    button_off: ['ပိတ်ထားသော ခလုတ်ကို နှိပ်လျှင်', '⚠️ ဤလုပ်ဆောင်ချက်ကို ယခု ပိတ်ထားပါသည်။']
+    button_off: ['ပိတ်ထားသော ခလုတ်ကို နှိပ်လျှင်', '⚠️ ဤလုပ်ဆောင်ချက်ကို ယခု ပိတ်ထားပါသည်။'],
+    // Admin Panel menu texts (Web မှ ပြင်နိုင်သည်)
+    admin_title: ['Admin Panel ခေါင်းစဉ်', '🎛 <b>Admin Control Panel</b>'],
+    admin_prompt: ['Admin Panel ညွှန်ကြားစာ', 'Select an option to manage:'],
+    admin_broadcast_button: ['Broadcast ခလုတ်စာသား', '📢 Broadcast Message'],
+    admin_database_button: ['Database ခလုတ်စာသား', '📊 DATABASE (Total Sales)'],
+    admin_servers_button: ['All Servers ခလုတ်စာသား', '📂 ALL SERVERS'],
+    admin_reseller_button: ['Reseller ခလုတ်စာသား', '👥 RESELLER'],
+    admin_servers_title: ['All Servers ခေါင်းစဉ်', '📂 <b>ALL SERVERS</b>'],
+    admin_servers_prompt: ['All Servers ညွှန်ကြားစာ', 'နိုင်ငံအလိုက် Server ကိုရွေးချယ်ပါ:'],
+    admin_database_title: ['Database ခေါင်းစဉ်', '📊 <b>DATABASE</b>'],
+    admin_database_prompt: ['Database ညွှန်ကြားစာ', 'Database လုပ်ဆောင်ချက်ကို ရွေးချယ်ပါ:'],
+    admin_reseller_title: ['Reseller Menu ခေါင်းစဉ်', '👥 <b>RESELLER MANAGEMENT</b>'],
+    admin_reseller_prompt: ['Reseller Menu ညွှန်ကြားစာ', 'လုပ်ဆောင်ချက်ကို ရွေးချယ်ပါ:'],
+    admin_back: ['Admin Back ခလုတ်စာသား', '🔙 Back to Admin Panel'],
+    // Reseller flow texts
+    reseller_login_title: ['Reseller Login ခေါင်းစဉ်', '🔐 <b>Reseller Login</b>'],
+    reseller_login_username: ['Reseller Username တောင်းစာ', 'Please enter your <b>Username</b>:'],
+    reseller_login_password: ['Reseller Password တောင်းစာ', 'Please enter your <b>Password</b>:'],
+    reseller_login_failed: ['Reseller Login မအောင်မြင်စာ', '❌ Username သို့မဟုတ် Password မှားယွင်းနေပါသည်။'],
+    reseller_welcome: ['Reseller ကြိုဆိုစာ', '🤝 Reseller Dashboard'],
+    reseller_no_users: ['Reseller User မရှိသေးစာ', "❌ You haven't created any keys yet."],
+    reseller_checking_users: ['Reseller User စစ်ဆေးနေစာ', '🔎 Checking your users...'],
+    reseller_select_user: ['Reseller User ရွေးရန်စာ', '👥 User တစ်ယောက်ကို ရွေးချယ်ပါ:'],
+    reseller_server_error: ['Reseller Server Error စာ', '⚠️ Server Error'],
+    reseller_back: ['Reseller Back ခလုတ်စာသား', '🔙 Back to Reseller Menu'],
+    reseller_logout_success: ['Reseller Logout အောင်မြင်စာ', '✅ Reseller Logout ပြီးပါပြီ။']
 };
 function botText(key) {
     const custom = String((config.texts || {})[key] || '').trim();
@@ -2036,7 +2062,8 @@ function getAdminServerKeyboard(code = null) {
     }
     const keyboard = [];
     for (let i = 0; i < buttons.length; i += 2) keyboard.push(buttons.slice(i, i + 2));
-    if (code !== null) keyboard.push([{ text: '⬅️ Back', callback_data: 'cty||admin_srv' }]);
+    if (code !== null) keyboard.push([{ text: '⬅️ Back to Countries', callback_data: 'cty||admin_srv' }]);
+    else keyboard.push([{ text: botText('admin_back').replace(/<[^>]*>/g, ''), callback_data: 'admin_home' }]);
     return keyboard;
 }
 
@@ -2624,7 +2651,7 @@ async function startBot() {
                             const chunk = allButtons.slice(i, i + chunkSize);
                             await bot.sendMessage(chatId, `⚙️ <b>Select User to Extend (Set ${Math.floor(i / chunkSize) + 1})</b>`, { parse_mode: 'HTML', reply_markup: { inline_keyboard: chunk } });
                         }
-                    } catch (e) { bot.sendMessage(chatId, "⚠️ Server Error"); }
+                    } catch (e) { bot.sendMessage(chatId, botText('reseller_server_error')); }
                     return;
                 }
                 if (text === BTN.switch_server) {
@@ -2637,14 +2664,14 @@ async function startBot() {
                         }
                         const miniUrl = getMiniAppUrl();
                         if (miniUrl) await bot.sendMessage(chatId, "✏️ Name ပြောင်းရန် / User ရှာရန် Mini Web ကို သုံးပါ:", { reply_markup: { inline_keyboard: [[{ text: "🚀 Open Mini Web", web_app: { url: miniUrl } }]] } });
-                    } catch (e) { bot.sendMessage(chatId, "⚠️ Server Error"); }
+                    } catch (e) { bot.sendMessage(chatId, botText('reseller_server_error')); }
                     return;
                 }
                 if (text === BTN.resell_users) {
-                    bot.sendMessage(chatId, "🔎 Checking your users...");
+                    bot.sendMessage(chatId, botText('reseller_checking_users'));
                     try {
                         const myKeys = await getAllKeysFromAllServers(k => k.name.includes(`(R-${rUser})`));
-                        if (myKeys.length === 0) return bot.sendMessage(chatId, "❌ You haven't created any keys yet.");
+                        if (myKeys.length === 0) return bot.sendMessage(chatId, botText('reseller_no_users'));
                         const chunkSize = 5;
                         for (let i = 0; i < myKeys.length; i += chunkSize) {
                             const chunk = myKeys.slice(i, i + chunkSize);
@@ -2673,7 +2700,7 @@ async function startBot() {
             if (text === BTN.reseller) {
                 const state = userStates[chatId] = { status: 'RESELLER_LOGIN_USER' };
                 saveUserStates();
-                const ask = await bot.sendMessage(chatId, "🔐 <b>Reseller Login</b>\n\nPlease enter your <b>Username</b>:", { parse_mode: 'HTML', reply_markup: { remove_keyboard: true } });
+                const ask = await bot.sendMessage(chatId, `${botText('reseller_login_title')}\n\n${botText('reseller_login_username')}`, { parse_mode: 'HTML', reply_markup: { remove_keyboard: true } });
                 state.cleanup = [msg.message_id, ask.message_id];
                 saveUserStates();
                 return;
@@ -2730,7 +2757,7 @@ async function startBot() {
                         reply_markup: { inline_keyboard: kb }
                     });
                 } catch (e) {
-                    bot.sendMessage(chatId, "⚠️ Server Error");
+                    bot.sendMessage(chatId, botText('reseller_server_error'));
                 }
                 return;
             }
@@ -2752,7 +2779,7 @@ async function startBot() {
                         const header = `🔑 <b>My Key (${escapeHtml(serverName)})</b>\n👤 Name: ${escapeHtml(cleanName)}`;
                         await bot.sendMessage(chatId, formatDualKeyMessage(header, outlineUrl, subUrl, ssconfUrl), { parse_mode: 'HTML' });
                     }
-                } catch (e) { bot.sendMessage(chatId, "⚠️ Server Error"); }
+                } catch (e) { bot.sendMessage(chatId, botText('reseller_server_error')); }
                 return;
             }
 
@@ -2787,7 +2814,7 @@ async function startBot() {
                         const msgTxt = `👤 <b>Name:</b> ${escapeHtml(cleanName)}\n🆔 <b>TG ID:</b> <code>${chatId}</code>\n🖥️ <b>Server:</b> ${escapeHtml(serverName)}\n📡 <b>Status:</b> ${statusIcon} ${statusText}\n⏳ <b>Day:</b> ${getDaysRemaining(expireDate)}\n⬇️ <b>Used:</b> ${formatBytes(displayUsed)}\n🎁 <b>Free:</b> ${formatBytes(remaining > 0 ? remaining : 0)}\n📅 <b>Exp:</b> ${escapeHtml(expireDate)}\n\n[${bar}] ${percent.toFixed(1)}%`;
                         await bot.sendMessage(chatId, msgTxt, { parse_mode: 'HTML' });
                     }
-                } catch (e) { bot.sendMessage(chatId, "⚠️ Server Error"); }
+                } catch (e) { bot.sendMessage(chatId, botText('reseller_server_error')); }
                 return;
             }
 
@@ -2803,12 +2830,12 @@ async function startBot() {
             // --- ADMIN PANEL ---
             if (text === "👮‍♂️ Admin Panel" && isAdmin(chatId)) {
                 const keyboard = [
-                    [{ text: "📢 Broadcast Message", callback_data: "admin_broadcast" }],
-                    [{ text: "📊 DATABASE (Total Sales)", callback_data: "admin_database_menu" }],
-                    [{ text: "📂 ALL SERVERS", callback_data: "admin_servers" }],
-                    [{ text: "👥 RESELLER", callback_data: "admin_reseller_menu" }]
+                    [{ text: botText('admin_broadcast_button'), callback_data: "admin_broadcast" }],
+                    [{ text: botText('admin_database_button'), callback_data: "admin_database_menu" }],
+                    [{ text: botText('admin_servers_button'), callback_data: "admin_servers" }],
+                    [{ text: botText('admin_reseller_button'), callback_data: "admin_reseller_menu" }]
                 ];
-                bot.sendMessage(chatId, "🎛 <b>Admin Control Panel</b>\n\nSelect an option to manage:", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
+                bot.sendMessage(chatId, `${botText('admin_title')}\n\n${botText('admin_prompt')}`, { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                 return;
             }
         });
@@ -3090,12 +3117,12 @@ async function startBot() {
                         ack();
                         hideMessages(chatId, [q.message.message_id]);
                         const keyboard = [
-                            [{ text: "📢 Broadcast Message", callback_data: "admin_broadcast" }],
-                            [{ text: "📊 DATABASE (Total Sales)", callback_data: "admin_database_menu" }],
-                            [{ text: "📂 ALL SERVERS", callback_data: "admin_servers" }],
-                            [{ text: "👥 RESELLER", callback_data: "admin_reseller_menu" }]
+                            [{ text: botText('admin_broadcast_button'), callback_data: "admin_broadcast" }],
+                            [{ text: botText('admin_database_button'), callback_data: "admin_database_menu" }],
+                            [{ text: botText('admin_servers_button'), callback_data: "admin_servers" }],
+                            [{ text: botText('admin_reseller_button'), callback_data: "admin_reseller_menu" }]
                         ];
-                        bot.sendMessage(chatId, "🎛 <b>Admin Control Panel</b>\n\nSelect an option to manage:", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
+                        bot.sendMessage(chatId, `${botText('admin_title')}\n\n${botText('admin_prompt')}`, { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                         return;
                     }
 
@@ -3103,7 +3130,7 @@ async function startBot() {
                         ack();
                         hideMessages(chatId, [q.message.message_id]);
                         const keyboard = getAdminServerKeyboard();
-                        bot.sendMessage(chatId, "📂 <b>ALL SERVERS</b>\n\nနိုင်ငံအလိုက် Server ကိုရွေးချယ်ပါ:", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
+                        bot.sendMessage(chatId, `${botText('admin_servers_title')}\n\n${botText('admin_servers_prompt')}`, { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                         return;
                     }
 
@@ -3115,7 +3142,7 @@ async function startBot() {
                             [{ text: "💾 Backup Data", callback_data: "admin_backup" }, { text: "♻️ Restore Data", callback_data: "admin_restore" }],
                             [{ text: "🔙 Back to Admin Panel", callback_data: "admin_home" }]
                         ];
-                        bot.sendMessage(chatId, "📊 <b>DATABASE</b>\n\nDatabase လုပ်ဆောင်ချက်ကို ရွေးချယ်ပါ:", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
+                        bot.sendMessage(chatId, `${botText('admin_database_title')}\n\n${botText('admin_database_prompt')}`, { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                         return;
                     }
 
@@ -3128,7 +3155,7 @@ async function startBot() {
                             [{ text: "💰 Reseller Topup", callback_data: "admin_topup" }],
                             [{ text: "🔙 Back to Admin Panel", callback_data: "admin_home" }]
                         ];
-                        bot.sendMessage(chatId, "👥 <b>RESELLER MANAGEMENT</b>\n\nလုပ်ဆောင်ချက်ကို ရွေးချယ်ပါ:", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
+                        bot.sendMessage(chatId, `${botText('admin_reseller_title')}\n\n${botText('admin_reseller_prompt')}`, { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                         return;
                     }
 
@@ -3189,14 +3216,14 @@ async function startBot() {
                         ack();
                         if (!resellers || resellers.length === 0) {
                             return bot.sendMessage(chatId, "❌ No resellers found.", {
-                                reply_markup: { inline_keyboard: [[{ text: "🔙 Back to Reseller Menu", callback_data: "admin_reseller_menu" }]] }
+                                reply_markup: { inline_keyboard: [[{ text: botText('reseller_back').replace(/<[^>]*>/g, ''), callback_data: "admin_reseller_menu" }]] }
                             });
                         }
                         let keyboard = [];
                         resellers.forEach(r => {
                             keyboard.push([{ text: `💰 ${r.username} (Bal: ${r.balance})`, callback_data: `rtop_${r.username}` }]);
                         });
-                        keyboard.push([{ text: "🔙 Back to Reseller Menu", callback_data: "admin_reseller_menu" }]);
+                        keyboard.push([{ text: botText('reseller_back').replace(/<[^>]*>/g, ''), callback_data: "admin_reseller_menu" }]);
                         bot.sendMessage(chatId, "💰 <b>Select Reseller to Topup:</b>", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                         return;
                     }
@@ -3217,7 +3244,7 @@ async function startBot() {
                         (resellers || []).forEach(r => {
                             keyboard.push([{ text: `👤 ${r.username} (${r.balance} Ks)`, callback_data: `admin_rmenu_${r.username}` }]);
                         });
-                        keyboard.push([{ text: "🔙 Back to Reseller Menu", callback_data: "admin_reseller_menu" }]);
+                        keyboard.push([{ text: botText('reseller_back').replace(/<[^>]*>/g, ''), callback_data: "admin_reseller_menu" }]);
                         bot.sendMessage(chatId, (resellers && resellers.length ? "👥 <b>Select a Reseller to Manage:</b>" : "❌ Reseller မရှိသေးပါ။\n\nReseller အသစ်ထည့်နိုင်ပါတယ်။"), { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                         return;
                     }
