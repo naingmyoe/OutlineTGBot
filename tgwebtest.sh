@@ -31,8 +31,9 @@ cat << 'EOF' > /var/www/html/admin/index.html
 <html lang="my">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>VPN Shop Manager</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <style>
@@ -54,6 +55,30 @@ cat << 'EOF' > /var/www/html/admin/index.html
             background-color: rgba(255, 255, 255, 0.06);
             color: #f8fafc;
         }
+
+        /* ===== Responsive: mobile / tablet / desktop ===== */
+        html, body { max-width: 100%; overflow-x: hidden; }
+        #tabbar { display: none; }
+        @media (max-width: 1023px) {
+            #tabbar { display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+                background: #fff; border-top: 1px solid #e2e8f0; padding: 4px 4px calc(4px + env(safe-area-inset-bottom, 0px)); }
+            #tabbar button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 2px; border-radius: 10px; font-size: 11px; font-weight: 700; color: #64748b; min-width: 0; }
+            #tabbar button.on { background: #eef2ff; color: #4f46e5; }
+            #app-layout main { padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)) !important; min-width: 0; }
+            #menu-drawer { width: min(18rem, 85vw); }
+            #toast { left: 12px; right: 12px; max-width: none; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+            #toast.translate-y-28 { transform: translateY(calc(100% + 120px)) !important; }
+            input:not([type=checkbox]):not([type=radio]), select, textarea { font-size: 16px !important; }
+        }
+        @media (max-width: 639px) {
+            #app-layout main { padding-left: 12px !important; padding-right: 12px !important; }
+            #app-layout header { padding-left: 12px; padding-right: 12px; }
+            #key-form { padding: 16px; }
+        }
+        @media (min-width: 640px) and (max-width: 1023px) {
+            #keys-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        #key-form { max-height: calc(var(--tg-viewport-stable-height, 100vh) - 140px); overflow-y: auto; }
     </style>
 </head>
 <body class="bg-slate-50 text-slate-800 antialiased selection:bg-indigo-500 selection:text-white">
@@ -139,7 +164,15 @@ cat << 'EOF' > /var/www/html/admin/index.html
         
         <div id="drawer-backdrop" onclick="closeDrawer()" class="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-40 hidden lg:hidden transition-opacity opacity-0"></div>
 
-        <!-- Sidebar -->
+        <nav id="tabbar">
+        <button data-tab="dashboard" onclick="navigate('dashboard')" class="on"><i data-lucide="layout-dashboard" class="w-5 h-5"></i>Keys</button>
+        <button data-tab="server" onclick="navigate('server')"><i data-lucide="server" class="w-5 h-5"></i>Servers</button>
+        <button data-tab="bot" onclick="navigate('bot')"><i data-lucide="bot" class="w-5 h-5"></i>Bot</button>
+        <button data-tab="plans" onclick="navigate('plans')"><i data-lucide="shopping-bag" class="w-5 h-5"></i>Shop</button>
+        <button data-tab="more" onclick="openDrawer()"><i data-lucide="menu" class="w-5 h-5"></i>More</button>
+    </nav>
+
+    <!-- Sidebar -->
         <aside id="menu-drawer" class="fixed inset-y-0 left-0 z-50 w-72 bg-slate-900 text-white flex flex-col transform -translate-x-full lg:translate-x-0 transition-transform duration-300 ease-in-out shadow-2xl lg:shadow-none">
             <div class="p-6 flex items-center justify-between border-b border-slate-800/80">
                 <div class="flex items-center space-x-3">
@@ -740,6 +773,12 @@ cat << 'EOF' > /var/www/html/admin/index.html
 
     <script>
         const nodeApi = '/api';
+        const tg = window.Telegram && window.Telegram.WebApp;
+        if (tg && tg.initData) {
+            tg.ready();
+            tg.expand();
+            if (history.length > 1) { tg.BackButton.show(); tg.BackButton.onClick(() => history.back()); }
+        }
         let serverList = []; 
         let globalAllKeys = []; 
         let globalUsageMap = {};
@@ -951,6 +990,10 @@ cat << 'EOF' > /var/www/html/admin/index.html
             const targetView = document.getElementById('view-' + viewId);
             if(targetView) targetView.classList.remove('hidden');
 
+            const tabs = document.querySelectorAll('#tabbar button');
+            const match = document.querySelector(`#tabbar [data-tab="${viewId}"]`) || document.querySelector('#tabbar [data-tab="more"]');
+            tabs.forEach(b => b.classList.toggle('on', b === match));
+            window.scrollTo(0, 0);
             const meta = pageMeta[viewId] || pageMeta.dashboard;
             document.getElementById('page-title').textContent = meta.title;
             document.getElementById('page-subtitle').textContent = meta.subtitle;
