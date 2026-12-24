@@ -2034,7 +2034,8 @@ async function startBot() {
             resell_create: (config.buttons && config.buttons.resell_create) ? config.buttons.resell_create : "📦 Create User Key",
             resell_users: (config.buttons && config.buttons.resell_users) ? config.buttons.resell_users : "👥 My Users",
             resell_extend: (config.buttons && config.buttons.resell_extend) ? config.buttons.resell_extend : "⏳ Extend User",
-            resell_logout: (config.buttons && config.buttons.resell_logout) ? config.buttons.resell_logout : "🔙 Logout Reseller"
+            resell_logout: (config.buttons && config.buttons.resell_logout) ? config.buttons.resell_logout : "🔙 Logout Reseller",
+            restart: (config.buttons && config.buttons.restart) ? config.buttons.restart : "🔄 Restart Bot"
         };
 
         function formatAccessUrl(url) {
@@ -2096,7 +2097,8 @@ async function startBot() {
                 TRIAL_ENABLED ? [btn('trial'), btn('buy')] : [btn('buy')],
                 [btn('mykey'), btn('info')],
                 [btn('switch_server')],
-                [btn('reseller'), btn('support')]
+                [btn('reseller'), btn('support')],
+                [btn('restart')]
             ];
             const kb = menuRows(rows);
             if (isAdmin(userId)) kb.unshift([{ text: "👮‍♂️ Admin Panel" }]);
@@ -2108,7 +2110,8 @@ async function startBot() {
                 [{ key: 'resell_buy', text: `${BTN.resell_buy} (${balance} Ks)` }],
                 [btn('resell_create'), btn('resell_extend')],
                 [btn('switch_server')],
-                [btn('resell_users'), { key: 'resell_logout', text: BTN.resell_logout }]
+                [btn('resell_users'), { key: 'resell_logout', text: BTN.resell_logout }],
+                [btn('restart')]
             ]);
         }
 
@@ -2136,6 +2139,18 @@ async function startBot() {
             const chatId = msg.chat.id;
             const text = msg.text;
             if (!text) return;
+
+            // Restart ခလုတ်: /start ရိုက်စရာမလိုဘဲ menu ကို အသစ်ပြန်ခေါ်သည် (Reseller login နှင့် ပြေစာစောင့်နေသော order မပျက်ပါ)
+            if (text === BTN.restart && !buttonOff('restart')) {
+                if (userStates[chatId] && userStates[chatId].status !== 'WAITING_SLIP') {
+                    delete userStates[chatId];
+                    saveUserStates();
+                }
+                const rUser = getResellerOf(chatId);
+                const reseller = rUser && resellers.find(r => r.username === rUser);
+                const keyboard = reseller ? getResellerMenu(rUser, reseller.balance) : getMainMenu(chatId);
+                return bot.sendMessage(chatId, WELCOME_MSG, { reply_markup: { keyboard, resize_keyboard: true } });
+            }
 
             if (userStates[chatId] && userStates[chatId].status !== 'WAITING_SLIP') {
                 const state = userStates[chatId];
@@ -3556,6 +3571,7 @@ async function startBot() {
             finally { isGuardianRunning = false; }
         }
 
+        bot.setMyCommands([{ command: 'start', description: 'Bot ပြန်စရန်' }]).catch(() => {});
         await bot.startPolling();
         guardianInterval = setInterval(runGuardian, 20000);
     } finally {
