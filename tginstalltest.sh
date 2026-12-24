@@ -189,7 +189,7 @@ body() { # main|key|api
             proxy /ssconf/
             echo "    root /var/www/html;"
             echo "    index index.html;"
-            echo "    location /mini/ { try_files \$uri \$uri/ /mini/index.html; }"
+            echo "    location /mini/ { add_header Cache-Control no-cache; try_files \$uri \$uri/ /mini/index.html; }"
             echo "    location / { return 404; }" ;;
         api)
             proxy /sub/
@@ -458,7 +458,7 @@ function hasSellableServer(chatId) { return getServers().some(srv => canSellOn(s
 const SALES_CLOSED_MSG = "🚫 Purchases are temporarily closed. Please try again later.\n🚫 ယခု ဝယ်ယူခွင့် ယာယီပိတ်ထားပါသည်။ ခဏနေမှ ပြန်ကြိုးစားပါ။";
 
 // --- PANEL SESSION & AUTH HELPERS ---
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 1 day
 
 function parseCookies(req) {
     const list = {};
@@ -827,6 +827,30 @@ app.get('/api/mini/plans', requireMiniAuth, (req, res) => {
         plans: reseller ? [] : pick(config.plans),
         resellerPlans: (reseller || req.isAdmin) ? pick(resellerPlans) : []
     });
+});
+
+app.post('/api/mini/buy', requireMiniAuth, async (req, res) => {
+    loadConfig();
+    const chatId = req.tgUser.id;
+    const p = (config.plans || [])[Number(req.body.planIndex)];
+    const srv = getServers()[Number(req.body.serverIndex)];
+    if (!bot || !p || !srv) return res.status(400).json({ error: 'Package or server not found' });
+    if (!canSellOn(srv, chatId)) return res.status(403).json({ error: SALES_CLOSED_MSG });
+    const sName = srv.name || 'Server';
+    const payTxt = (config.payments || []).map(x => `▪️ ${escapeHtml(x.name)}: <code>${escapeHtml(x.num)}</code> (${escapeHtml(x.owner)})`).join('\n');
+    try {
+        await bot.sendMessage(chatId, `✅ <b>Plan:</b> ${p.days} Days (${p.gb}GB)\n${flagOf(sName) || '🖥️'} <b>Server:</b> ${escapeHtml(sName)}\n💰 <b>Price:</b> ${p.price} Ks\n\n💸 <b>Payments:</b>\n${payTxt}\n\n⚠️ ငွေလွှဲပြီးပါက ပြေစာ (Screenshot) ပို့ပေးပါ။`, { parse_mode: 'HTML' });
+    } catch (e) {
+        return res.status(502).json({ error: 'Bot could not send the payment message' });
+    }
+    userStates[chatId] = {
+        status: 'WAITING_SLIP', plan: p, type: 'NEW',
+        name: [req.tgUser.first_name, req.tgUser.last_name].filter(Boolean).join(' '),
+        username: req.tgUser.username,
+        targetServerIndex: Number(req.body.serverIndex), targetServerName: sName
+    };
+    saveUserStates();
+    res.json({ success: true });
 });
 
 app.get('/api/mini/servers', requireMiniAuth, async (req, res) => {
@@ -1579,6 +1603,13 @@ function calculateExtendedDate(existingName, addDays) {
     return baseMoment.add(parseInt(addDays, 10), 'days').format('YYYY-MM-DD');
 }
 
+function flagOf(name) {
+    if (/[\u{1F1E6}-\u{1F1FF}]{2}/u.test(name)) return '';
+    const list = [['SG','singapore|စင်ကာပူ'],['TH','thai|bangkok|ထိုင်း'],['ID','indonesia|jakarta|jarkata'],['IN','india|mumbai'],['AU','australia|sydney'],['KR','korea|seoul'],['JP','japan|tokyo|ဂျပန်'],['US','united states|america|\\bUSA?\\b'],['GB','united kingdom|england|london'],['DE','german|frankfurt'],['NL','netherlands|amsterdam'],['FR','france|paris'],['HK','hong ?kong'],['TW','taiwan'],['MY','malaysia'],['VN','viet ?nam'],['CA','canada'],['AE','dubai|emirates'],['PH','philippines']];
+    const hit = list.find(([code, words]) => new RegExp(words, 'i').test(name) || new RegExp(`\\b${code}\\b`).test(name));
+    return hit ? String.fromCodePoint(...[...hit[0]].map(c => 0x1F1E6 + c.charCodeAt(0) - 65)) : '';
+}
+
 function getServerKeyboard(callbackPrefix, chatId = null) {
     const servers = getServers();
     let keyboard = [];
@@ -1587,7 +1618,7 @@ function getServerKeyboard(callbackPrefix, chatId = null) {
         if (!canSellOn(srv, chatId)) return;
         let sName = srv.name || `Server ${index + 1}`;
         if (!isServerEnabled(srv)) sName = `🔒 ${sName} (OFF)`;
-        row.push({ text: `🖥️ ${sName}`, callback_data: `${callbackPrefix}_${index}` });
+        row.push({ text: `${flagOf(sName) || '🖥️'} ${sName}`, callback_data: `${callbackPrefix}_${index}` });
         if (row.length === 2) { keyboard.push(row); row = []; }
     });
     if (row.length > 0) keyboard.push(row);
