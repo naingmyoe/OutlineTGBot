@@ -2011,6 +2011,31 @@ function getServerKeyboard(callbackPrefix, chatId = null, code = null) {
     return keyboard;
 }
 
+// Admin server browser mirrors the customer key-purchase country -> server flow,
+// but deliberately includes every configured server (not only sell-enabled ones).
+function getAdminServerKeyboard(code = null) {
+    const list = getServers().map((srv, index) => ({ srv, index, code: codeOf(srv) || 'XX' }));
+    let buttons;
+    if (code === null) {
+        buttons = [...new Set(list.map(x => x.code))].map(c => {
+            const country = COUNTRY_LIST.find(x => x[0] === c);
+            return {
+                text: `${country ? toFlag(c) : '🌐'} ${country ? country[1] : 'Other'} (${list.filter(x => x.code === c).length})`,
+                callback_data: `cty|${c}|admin_srv`
+            };
+        });
+    } else {
+        buttons = list.filter(x => x.code === code).map(({ srv, index }) => ({
+            text: `${code === 'XX' ? '🌐' : toFlag(code)} ${plainName(srv, index)}${isServerEnabled(srv) ? '' : ' 🔒 (OFF)'}`,
+            callback_data: `admin_srv_${index}`
+        }));
+    }
+    const keyboard = [];
+    for (let i = 0; i < buttons.length; i += 2) keyboard.push(buttons.slice(i, i + 2));
+    if (code !== null) keyboard.push([{ text: '⬅️ Back', callback_data: 'cty||admin_srv' }]);
+    return keyboard;
+}
+
 async function findKeyByTelegramId(telegramId) {
     const servers = getServers();
     const idTag = `[ID:${telegramId}]`;
@@ -2782,10 +2807,7 @@ async function startBot() {
                     [{ text: "👥 Reseller Users", callback_data: "admin_resellers" }, { text: "💰 Reseller Topup", callback_data: "admin_topup" }],
                     [{ text: "💾 Backup Data", callback_data: "admin_backup" }, { text: "♻️ Restore Data", callback_data: "admin_restore" }]
                 ];
-                servers.forEach((s, idx) => {
-                    let sName = s.name || `Server ${idx + 1}`;
-                    keyboard.push([{ text: `🖥️ ${sName}`, callback_data: `admin_srv_${idx}` }]);
-                });
+                keyboard.push(...getAdminServerKeyboard());
                 bot.sendMessage(chatId, "🎛 <b>Admin Control Panel</b>\n\nSelect an option to manage:", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                 return;
             }
