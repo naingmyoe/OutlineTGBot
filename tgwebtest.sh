@@ -182,6 +182,10 @@ cat << 'EOF' > /var/www/html/admin/index.html
                     <i data-lucide="shopping-bag" class="w-5 h-5"></i>
                     <span>Shop & Plans</span>
                 </button>
+                <button onclick="navigate('codes')" id="nav-codes" class="nav-item w-full flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold transition-all">
+                    <i data-lucide="ticket" class="w-5 h-5"></i>
+                    <span>Redeem Codes</span>
+                </button>
                 <button onclick="navigate('backup')" id="nav-backup" class="nav-item w-full flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold transition-all">
                     <i data-lucide="database-backup" class="w-5 h-5"></i>
                     <span>Backup & Restore</span>
@@ -575,6 +579,39 @@ cat << 'EOF' > /var/www/html/admin/index.html
                     </div>
                 </div>
 
+                <div id="view-codes" class="view-section hidden space-y-6">
+                    <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+                        <h4 class="text-sm font-bold text-slate-900">Code အသစ်ထုတ်ရန်</h4>
+                        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                            <div>
+                                <label for="code-gb" class="block text-xs font-bold text-slate-500 mb-1">Data (GB)</label>
+                                <input id="code-gb" type="number" min="0.1" step="0.1" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none">
+                            </div>
+                            <div>
+                                <label for="code-days" class="block text-xs font-bold text-slate-500 mb-1">သက်တမ်း (ရက်)</label>
+                                <input id="code-days" type="number" min="1" step="1" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none">
+                            </div>
+                            <div>
+                                <label for="code-expires" class="block text-xs font-bold text-slate-500 mb-1">Code ကုန်ဆုံးရက်</label>
+                                <input id="code-expires" type="date" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none">
+                            </div>
+                            <div>
+                                <label for="code-count" class="block text-xs font-bold text-slate-500 mb-1">အရေအတွက်</label>
+                                <input id="code-count" type="number" min="1" max="100" value="1" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none">
+                            </div>
+                        </div>
+                        <button id="code-create-btn" onclick="createCodes()" class="w-full sm:w-auto px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold">Code ထုတ်မည်</button>
+                        <p class="text-[11px] text-slate-400">Code တစ်ခုကို တစ်ကြိမ်သာ သုံးနိုင်ပါသည်။ ကုန်ဆုံးရက် ညသန်းခေါင် (မြန်မာစံတော်ချိန်) အထိ သုံးနိုင်ပါသည်။</p>
+                    </div>
+                    <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-3">
+                        <div class="flex items-center justify-between gap-3">
+                            <h4 class="text-sm font-bold text-slate-900">Code စာရင်း</h4>
+                            <button onclick="copyUnusedCodes()" class="px-3 py-2 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold">မသုံးရသေးသမျှ Copy</button>
+                        </div>
+                        <div id="code-list" class="space-y-2"></div>
+                    </div>
+                </div>
+
                 <!-- VIEW 6: BACKUP & RESTORE -->
                 <div id="view-backup" class="view-section hidden space-y-6">
                     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -696,6 +733,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
             bot:       { title: 'Telegram Bot Config', subtitle: 'Configure bot token, admin IDs, welcome messages, and menu buttons', isSettings: true },
             reseller:  { title: 'Reseller Management', subtitle: 'Manage reseller accounts, wallet balances, and wholesale plans', isSettings: true },
             plans:     { title: 'Shop, Plans & Payments', subtitle: 'Set customer VPN packages, payment wallets, and free trial rules', isSettings: true },
+            codes:     { title: 'Redeem Codes', subtitle: 'Single-use codes with data and days', isSettings: false },
             backup:    { title: 'Backup & Restore', subtitle: 'Auto backup schedule, download, and restore', isSettings: true }
         };
 
@@ -900,6 +938,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 document.getElementById('header-save-btn').classList.add('hidden');
             }
             if (viewId === 'backup') loadBackupStatus();
+            if (viewId === 'codes') loadCodes();
             if (expandedReseller > -1) { expandedReseller = -1; renderResellers(); }
             closeDrawer();
             lucide.createIcons();
@@ -1505,6 +1544,59 @@ cat << 'EOF' > /var/www/html/admin/index.html
         }
 
         // *** BACKUP & RESTORE ***
+        let redeemList = [];
+
+        async function codeApi(path, body) {
+            const res = await fetch(`${nodeApi}${path}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || 'Request failed');
+            return data;
+        }
+
+        async function loadCodes() {
+            const box = document.getElementById('code-list');
+            try {
+                redeemList = await codeApi('/redeem-codes');
+                const tones = { unused: ['မသုံးရသေး', 'bg-emerald-100 text-emerald-700'], used: ['သုံးပြီး', 'bg-slate-200 text-slate-600'], expired: ['ကုန်ဆုံး', 'bg-amber-100 text-amber-700'] };
+                box.innerHTML = redeemList.map(c => `
+                    <div class="flex flex-wrap items-center justify-between gap-2 p-3 border border-slate-200 rounded-xl">
+                        <div class="min-w-0">
+                            <p class="text-sm font-bold text-slate-900 select-all">${c.code}</p>
+                            <p class="text-[11px] text-slate-500">${Number(c.gb)} GB, ${Number(c.days)} ရက်, ${c.expiresAt} အထိ${c.usedAt ? `<br>${c.usedAt} တွင် ID ${Number(c.usedBy)} သုံး` : ''}</p>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <span class="px-2 py-1 rounded-lg text-[10px] font-bold ${tones[c.status][1]}">${tones[c.status][0]}</span>
+                            ${c.status === 'unused' ? `<button onclick="copyKey('${c.code}')" class="px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-lg text-xs font-bold">Copy</button>` : ''}
+                            <button onclick="deleteCode('${c.code}')" class="px-3 py-1.5 bg-red-50 text-red-600 rounded-lg text-xs font-bold">ဖျက်</button>
+                        </div>
+                    </div>`).join('') || '<p class="py-6 text-center text-xs text-slate-400">Code မရှိသေးပါ</p>';
+            } catch (e) { box.textContent = e.message; }
+        }
+
+        async function createCodes() {
+            const val = id => document.getElementById(id).value;
+            const btn = document.getElementById('code-create-btn');
+            btn.disabled = true;
+            try {
+                const r = await codeApi('/redeem-codes', { gb: Number(val('code-gb')), days: Number(val('code-days')), expiresAt: val('code-expires'), count: Number(val('code-count')) });
+                showToast('Redeem Codes', `${r.codes.length} ခု ထုတ်ပြီးပါပြီ`);
+                await loadCodes();
+            } catch (e) { showToast('Error', e.message, 'error'); }
+            finally { btn.disabled = false; }
+        }
+
+        async function deleteCode(code) {
+            if (!confirm(`${code} ကို ဖျက်မလား?`)) return;
+            try { await codeApi('/redeem-codes/delete', { code }); await loadCodes(); }
+            catch (e) { showToast('Error', e.message, 'error'); }
+        }
+
+        function copyUnusedCodes() {
+            const text = redeemList.filter(c => c.status === 'unused').map(c => `${c.code}  (${c.gb}GB / ${c.days} ရက် / ${c.expiresAt} အထိ)`).join('\n');
+            if (!text) return showToast('Redeem Codes', 'Copy ယူစရာ မရှိပါ', 'warn');
+            copyKey(text);
+        }
+
         async function loadBackupStatus() {
             const el = document.getElementById('backup-last');
             try {
