@@ -471,6 +471,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                                     <input type="text" id="btn-info" class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm" placeholder="Info Btn">
                                     <input type="text" id="btn-switch-server" class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm sm:col-span-2" placeholder="Switch Server Btn">
                                     <input type="text" id="btn-support" class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm" placeholder="Support Btn">
+                                    <input type="text" id="btn-restart" class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm sm:col-span-2" placeholder="Restart Btn">
                                     <input type="text" id="btn-reseller" class="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm" placeholder="Reseller Btn">
                                 </div>
                             </div>
@@ -1062,6 +1063,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 document.getElementById('btn-info').value = btns.info || "👤 Account Info (အကောင့်စစ်ရန်)";
                 document.getElementById('btn-switch-server').value = btns.switch_server || "🔄 Switch Server";
                 document.getElementById('btn-support').value = btns.support || "🆘 Support (ဆက်သွယ်ရန်)";
+                document.getElementById('btn-restart').value = btns.restart || "🔄 Restart Bot";
                 document.getElementById('btn-reseller').value = btns.reseller || "🤝 Reseller Login";
                 
                 document.getElementById('btn-resell-buy').value = btns.resell_buy || "🛒 Buy Stock";
@@ -1513,6 +1515,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                     info: document.getElementById('btn-info').value,
                     switch_server: document.getElementById('btn-switch-server').value,
                     support: document.getElementById('btn-support').value,
+                    restart: document.getElementById('btn-restart').value,
                     reseller: document.getElementById('btn-reseller').value,
                     resell_buy: document.getElementById('btn-resell-buy').value,
                     resell_create: document.getElementById('btn-resell-create').value,
@@ -1557,7 +1560,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
         }
 
         // *** BACKUP & RESTORE ***
-        const SWITCH_BUTTONS = ['trial', 'buy', 'mykey', 'info', 'switch_server', 'support', 'reseller', 'resell_buy', 'resell_create', 'resell_users', 'resell_extend'];
+        const SWITCH_BUTTONS = ['trial', 'buy', 'mykey', 'info', 'switch_server', 'support', 'reseller', 'resell_buy', 'resell_create', 'resell_users', 'resell_extend', 'restart'];
         const buttonInput = key => document.getElementById('btn-' + key.replace(/_/g, '-'));
         let botTextsLoaded = false;
 
