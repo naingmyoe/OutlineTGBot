@@ -736,7 +736,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 }
                 const status = await res.json();
                 if (status.hasAccount) {
-                    if (sessionStorage.getItem('panel_logged_in') === 'true') {
+                    if (status.authenticated) {
                         showMainApp();
                         fetchServerConfig().then(() => { startAutoRefresh(); });
                     } else {
