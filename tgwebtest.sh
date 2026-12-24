@@ -486,6 +486,14 @@ cat << 'EOF' > /var/www/html/admin/index.html
                             </div>
                         </div>
                     </div>
+                    <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+                        <div class="flex flex-wrap items-center justify-between gap-3">
+                            <h4 class="text-sm font-bold text-slate-900">Bot စာများ</h4>
+                            <button id="btn-restart-bot" onclick="restartBot()" class="px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold">Bot Restart</button>
+                        </div>
+                        <p class="text-[11px] text-slate-400">အကွက်ကို အလွတ်ထားလျှင် မူရင်းစာကို သုံးပါမည်။ ပြင်ပြီးရင် Save & Sync နှိပ်ပါ။</p>
+                        <div id="bot-text-list" class="grid grid-cols-1 lg:grid-cols-2 gap-3"></div>
+                    </div>
                 </div>
 
                 <!-- VIEW 4: RESELLERS -->
@@ -608,6 +616,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                             <h4 class="text-sm font-bold text-slate-900">Code စာရင်း</h4>
                             <button onclick="copyUnusedCodes()" class="px-3 py-2 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold">မသုံးရသေးသမျှ Copy</button>
                         </div>
+                        <div id="code-tags" class="flex flex-wrap gap-2"></div>
                         <div id="code-list" class="space-y-2"></div>
                     </div>
                 </div>
@@ -1061,6 +1070,8 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 document.getElementById('btn-resell-extend').value = btns.resell_extend || "⏳ Extend User";
                 document.getElementById('btn-resell-logout').value = btns.resell_logout || "🔙 Logout Reseller";
                 
+                renderButtonSwitches(config.buttons_off || []);
+                loadBotTexts();
                 renderPayments(); renderPlans(); renderResellerPlans(); renderResellers(); renderDomainMap();
                 document.getElementById('server-count-badge').innerText = `${serverList.length} Servers`;
                 return true;
@@ -1509,6 +1520,8 @@ cat << 'EOF' > /var/www/html/admin/index.html
                     resell_extend: document.getElementById('btn-resell-extend').value,
                     resell_logout: document.getElementById('btn-resell-logout').value
                 },
+                buttons_off: buttonsOff(),
+                ...(botTextsLoaded ? { texts: collectBotTexts() } : {}),
                 payments: payments, plans: plans, reseller_plans: resellerPlans, resellers: resellers, reseller_base: resellerBase
             };
 
@@ -1544,7 +1557,79 @@ cat << 'EOF' > /var/www/html/admin/index.html
         }
 
         // *** BACKUP & RESTORE ***
+        const SWITCH_BUTTONS = ['trial', 'buy', 'mykey', 'info', 'switch_server', 'support', 'reseller', 'resell_buy', 'resell_create', 'resell_users', 'resell_extend'];
+        const buttonInput = key => document.getElementById('btn-' + key.replace(/_/g, '-'));
+        let botTextsLoaded = false;
+
+        function renderButtonSwitches(off) {
+            SWITCH_BUTTONS.forEach(key => {
+                const input = buttonInput(key);
+                let box = document.getElementById('on-' + key);
+                if (!box) {
+                    const row = document.createElement('div');
+                    row.className = 'flex items-center gap-2' + (input.classList.contains('sm:col-span-2') ? ' sm:col-span-2' : '');
+                    input.parentNode.insertBefore(row, input);
+                    row.appendChild(input);
+                    input.classList.add('flex-1', 'min-w-0');
+                    row.insertAdjacentHTML('beforeend', `
+                        <label class="relative inline-flex shrink-0 cursor-pointer" title="ခလုတ် ဖွင့်/ပိတ်">
+                            <input type="checkbox" role="switch" id="on-${key}" aria-label="${key} on/off" class="sr-only peer">
+                            <span class="w-10 h-6 rounded-full bg-slate-300 peer-checked:bg-emerald-500 peer-focus-visible:ring-2 peer-focus-visible:ring-indigo-500 after:content-[''] after:absolute after:top-1 after:left-1 after:w-4 after:h-4 after:rounded-full after:bg-white after:transition-all peer-checked:after:translate-x-4"></span>
+                        </label>`);
+                    box = document.getElementById('on-' + key);
+                    // Trial switch နှင့် Free Trial Mode သည် တစ်ခုတည်းဖြစ်ပါသည်
+                    if (key === 'trial') {
+                        const mode = document.getElementById('conf-trial');
+                        box.addEventListener('change', () => { mode.checked = box.checked; });
+                        mode.addEventListener('change', () => { box.checked = mode.checked; });
+                    }
+                }
+                box.checked = key === 'trial' ? document.getElementById('conf-trial').checked : !off.includes(key);
+            });
+        }
+
+        const buttonsOff = () => SWITCH_BUTTONS.filter(k => k !== 'trial' && document.getElementById('on-' + k) && !document.getElementById('on-' + k).checked);
+
+        async function loadBotTexts() {
+            const box = document.getElementById('bot-text-list');
+            try {
+                const list = await codeApi('/bot-texts');
+                box.innerHTML = '';
+                list.forEach(t => {
+                    const wrap = document.createElement('label');
+                    wrap.className = 'block text-xs font-bold text-slate-500';
+                    wrap.textContent = t.label;
+                    const area = document.createElement('textarea');
+                    area.dataset.textKey = t.key;
+                    area.rows = 3;
+                    area.value = t.value;
+                    area.placeholder = t.def;
+                    area.className = 'mt-1 w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-normal text-slate-900 outline-none';
+                    wrap.appendChild(area);
+                    box.appendChild(wrap);
+                });
+                botTextsLoaded = true;
+            } catch (e) { botTextsLoaded = false; box.textContent = 'စာများ ဖတ်မရပါ — Backend installer အသစ်ကို run ပါ'; }
+        }
+
+        const collectBotTexts = () => Object.fromEntries([...document.querySelectorAll('[data-text-key]')].map(a => [a.dataset.textKey, a.value.trim()]));
+
+        async function restartBot() {
+            if (!confirm('Bot ကို Restart လုပ်မလား? (မသိမ်းရသေးသော ပြင်ဆင်ချက်များ ပါမသွားပါ)')) return;
+            const btn = document.getElementById('btn-restart-bot');
+            btn.disabled = true; btn.textContent = 'Restarting...';
+            try {
+                await codeApi('/restart-bot', {});
+                await sleep(3000);
+                const res = await fetchRetry(`${nodeApi}/auth-status`);
+                if (!res.ok) throw new Error('Server ပြန်မတက်သေးပါ');
+                showToast('Bot', 'Restart ပြီးပါပြီ');
+            } catch (e) { showToast('Error', e.message, 'error'); }
+            finally { btn.disabled = false; btn.textContent = 'Bot Restart'; }
+        }
+
         let redeemList = [];
+        let codeFilter = 'all';
 
         async function codeApi(path, body) {
             const res = await fetch(`${nodeApi}${path}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
@@ -1558,7 +1643,10 @@ cat << 'EOF' > /var/www/html/admin/index.html
             try {
                 redeemList = await codeApi('/redeem-codes');
                 const tones = { unused: ['မသုံးရသေး', 'bg-emerald-100 text-emerald-700'], used: ['သုံးပြီး', 'bg-slate-200 text-slate-600'], expired: ['ကုန်ဆုံး', 'bg-amber-100 text-amber-700'] };
-                box.innerHTML = redeemList.map(c => `
+                const tags = { all: 'အားလုံး', unused: tones.unused[0], used: tones.used[0], expired: tones.expired[0] };
+                document.getElementById('code-tags').innerHTML = Object.entries(tags).map(([key, label]) => `
+                    <button onclick="codeFilter = '${key}'; loadCodes()" aria-pressed="${codeFilter === key}" class="px-3 py-1.5 rounded-full text-xs font-bold ${codeFilter === key ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600'}">${label} (${redeemList.filter(c => key === 'all' || c.status === key).length})</button>`).join('');
+                box.innerHTML = redeemList.filter(c => codeFilter === 'all' || c.status === codeFilter).map(c => `
                     <div class="flex flex-wrap items-center justify-between gap-2 p-3 border border-slate-200 rounded-xl">
                         <div class="min-w-0">
                             <p class="text-sm font-bold text-slate-900 select-all">${c.code}</p>
@@ -1569,7 +1657,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                             ${c.status === 'unused' ? `<button onclick="copyKey('${c.code}')" class="px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-lg text-xs font-bold">Copy</button>` : ''}
                             <button onclick="deleteCode('${c.code}')" class="px-3 py-1.5 bg-red-50 text-red-600 rounded-lg text-xs font-bold">ဖျက်</button>
                         </div>
-                    </div>`).join('') || '<p class="py-6 text-center text-xs text-slate-400">Code မရှိသေးပါ</p>';
+                    </div>`).join('') || '<p class="py-6 text-center text-xs text-slate-400">ဤအမျိုးအစားတွင် Code မရှိပါ</p>';
             } catch (e) { box.textContent = e.message; }
         }
 
