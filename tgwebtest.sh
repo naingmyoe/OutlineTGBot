@@ -489,7 +489,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                     </div>
                     <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
                         <div class="flex flex-wrap items-center justify-between gap-3">
-                            <h4 class="text-sm font-bold text-slate-900">Bot စာများ</h4>
+                            <h4 class="text-sm font-bold text-slate-900">စာသား စီမံခန့်ခွဲမှု (Admin / Reseller / Bot)</h4>
                             <button id="btn-restart-bot" onclick="restartBot()" class="px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold">Bot Restart</button>
                         </div>
                         <p class="text-[11px] text-slate-400">အကွက်ကို အလွတ်ထားလျှင် မူရင်းစာကို သုံးပါမည်။ ပြင်ပြီးရင် Save & Sync နှိပ်ပါ။</p>
@@ -1598,18 +1598,37 @@ cat << 'EOF' > /var/www/html/admin/index.html
             try {
                 const list = await codeApi('/bot-texts');
                 box.innerHTML = '';
-                list.forEach(t => {
-                    const wrap = document.createElement('label');
-                    wrap.className = 'block text-xs font-bold text-slate-500';
-                    wrap.textContent = t.label;
-                    const area = document.createElement('textarea');
-                    area.dataset.textKey = t.key;
-                    area.rows = 3;
-                    area.value = t.value;
-                    area.placeholder = t.def;
-                    area.className = 'mt-1 w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-normal text-slate-900 outline-none';
-                    wrap.appendChild(area);
-                    box.appendChild(wrap);
+                const groups = [
+                    { id: 'admin_', title: '🛡️ Admin Panel စာသားများ' },
+                    { id: 'reseller_', title: '🤝 Reseller Bot စာသားများ' },
+                    { id: '', title: '🤖 အခြား Telegram Bot စာသားများ' }
+                ];
+                groups.forEach(group => {
+                    const items = list.filter(t => group.id ? t.key.startsWith(group.id) : !t.key.startsWith('admin_') && !t.key.startsWith('reseller_'));
+                    if (!items.length) return;
+                    const section = document.createElement('section');
+                    section.className = 'lg:col-span-2 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-3';
+                    const heading = document.createElement('h5');
+                    heading.className = 'text-sm font-extrabold text-slate-800';
+                    heading.textContent = group.title;
+                    section.appendChild(heading);
+                    const grid = document.createElement('div');
+                    grid.className = 'grid grid-cols-1 lg:grid-cols-2 gap-3';
+                    items.forEach(t => {
+                        const wrap = document.createElement('label');
+                        wrap.className = 'block text-xs font-bold text-slate-500';
+                        wrap.textContent = t.label;
+                        const area = document.createElement('textarea');
+                        area.dataset.textKey = t.key;
+                        area.rows = 3;
+                        area.value = t.value;
+                        area.placeholder = t.def;
+                        area.className = 'mt-1 w-full p-3 bg-white border border-slate-200 rounded-xl text-sm font-normal text-slate-900 outline-none';
+                        wrap.appendChild(area);
+                        grid.appendChild(wrap);
+                    });
+                    section.appendChild(grid);
+                    box.appendChild(section);
                 });
                 botTextsLoaded = true;
             } catch (e) { botTextsLoaded = false; box.textContent = 'စာများ ဖတ်မရပါ — Backend installer အသစ်ကို run ပါ'; }
