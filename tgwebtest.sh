@@ -335,6 +335,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                                 </div>
                                 <div class="space-y-2.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200/60">
                                     <div class="flex flex-col sm:flex-row gap-2">
+                                        <select id="new-server-country" class="p-2.5 bg-white border border-slate-200 rounded-xl text-sm"><option value="">Country ရွေးပါ</option><option value="SG">🇸🇬 Singapore</option><option value="TH">🇹🇭 Thailand</option><option value="ID">🇮🇩 Indonesia</option><option value="IN">🇮🇳 India</option><option value="AU">🇦🇺 Australia</option><option value="KR">🇰🇷 South Korea</option><option value="JP">🇯🇵 Japan</option><option value="US">🇺🇸 United States</option><option value="GB">🇬🇧 United Kingdom</option><option value="DE">🇩🇪 Germany</option><option value="NL">🇳🇱 Netherlands</option><option value="FR">🇫🇷 France</option><option value="HK">🇭🇰 Hong Kong</option><option value="TW">🇹🇼 Taiwan</option><option value="MY">🇲🇾 Malaysia</option><option value="VN">🇻🇳 Vietnam</option><option value="MM">🇲🇲 Myanmar</option><option value="CA">🇨🇦 Canada</option><option value="AE">🇦🇪 UAE</option><option value="PH">🇵🇭 Philippines</option></select>
                                         <input type="text" id="new-server-name" class="sm:w-1/3 p-2.5 bg-white border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-500" placeholder="Name (SG-01)">
                                         <input type="text" id="new-server-url" class="flex-1 p-2.5 bg-white border border-slate-200 rounded-xl text-sm outline-none font-mono focus:ring-2 focus:ring-indigo-500" placeholder="API URL (https://...)">
                                     </div>
@@ -978,7 +979,11 @@ cat << 'EOF' > /var/www/html/admin/index.html
 
                 let rawUrls = config.api_urls || [];
                 serverList = [];
+                const seenUrls = new Set();
                 rawUrls.forEach(item => {
+                    const u = String(typeof item === 'string' ? item : item.url).trim().replace(/\/+$/, '');
+                    if (seenUrls.has(u)) return;
+                    seenUrls.add(u);
                     if(typeof item === 'string') serverList.push({ name: "Server", url: item });
                     else serverList.push(item);
                 });
@@ -1300,14 +1305,18 @@ cat << 'EOF' > /var/www/html/admin/index.html
             const name = document.getElementById('new-server-name').value.trim();
             const url = document.getElementById('new-server-url').value.trim();
             if(!url) return showToast("Missing", "API URL is required", "warn");
+            const country = document.getElementById('new-server-country').value;
+            if(!country) return showToast("Missing", "Country ရွေးပါ", "warn");
+            const clean = u => String(u).trim().replace(/\/+$/, '');
+            if(serverList.some((s, i) => i !== editingServerIndex && clean(s.url) === clean(url))) return showToast("Duplicate", "ဒီ API URL ထည့်ပြီးသားပါ", "warn");
             if (editingServerIndex > -1) {
-                serverList[editingServerIndex] = { name: name || "Server", url: url, enabled: serverList[editingServerIndex].enabled !== false };
+                serverList[editingServerIndex] = { country: country, name: name || "Server", url: url, enabled: serverList[editingServerIndex].enabled !== false };
                 editingServerIndex = -1;
                 document.getElementById('btn-add-server').innerText = "Add Server";
                 document.getElementById('btn-cancel-server').classList.add('hidden');
                 showToast("Updated", "Server updated (Click Save & Sync)");
             } else {
-                serverList.push({ name: name || "Server", url: url, enabled: true });
+                serverList.push({ country: country, name: name || "Server", url: url, enabled: true });
                 showToast("Added", "Server added (Click Save & Sync)");
             }
             renderServerList(); updateFilterOptions();
@@ -1317,6 +1326,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
 
         function editServer(index) {
             const s = serverList[index];
+            document.getElementById('new-server-country').value = s.country || '';
             document.getElementById('new-server-name').value = s.name || '';
             document.getElementById('new-server-url').value = s.url || '';
             editingServerIndex = index;
@@ -1356,7 +1366,18 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 list.innerHTML = '<div class="text-center text-slate-400 text-xs py-3">No servers configured.</div>';
                 return;
             }
-            serverList.forEach((s, idx) => {
+            let lastCountry = null;
+            const countryKey = s => s.country || '';
+            serverList.map((s, idx) => [s, idx]).sort((a, b) => countryKey(a[0]).localeCompare(countryKey(b[0]))).forEach(([s, idx]) => {
+                if (countryKey(s) !== lastCountry) {
+                    lastCountry = countryKey(s);
+                    const head = document.createElement('p');
+                    head.className = 'text-sm font-bold text-slate-700 pt-2';
+                    const opt = document.querySelector(`#new-server-country option[value="${lastCountry}"]`);
+                    const count = serverList.filter(x => countryKey(x) === lastCountry).length;
+                    head.textContent = `${lastCountry && opt ? opt.textContent : 'Country မရွေးရသေး'} (${count})`;
+                    list.appendChild(head);
+                }
                 const salesOn = (s.enabled !== false);
                 const isEditing = (idx === editingServerIndex);
                 const item = document.createElement('div');
