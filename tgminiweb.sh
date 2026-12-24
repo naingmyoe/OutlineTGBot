@@ -360,7 +360,7 @@ cat << 'HTML' > /var/www/html/mini/index.html
             const card = (p, i, canPick) => `
                 <button ${canPick ? `onclick="picked = ${i}; renderPlans(planData)"` : 'disabled'} class="w-full text-left bg-white rounded-2xl p-4 border-2 ${canPick && picked === i ? 'border-indigo-600' : 'border-slate-200'} flex items-center justify-between gap-3">
                     <span class="text-sm font-bold text-slate-900">${esc(p.gb)} GB<br><span class="text-[11px] font-normal text-slate-500">${esc(p.days)} Days</span></span>
-                    <span class="text-sm font-bold text-indigo-600">${Number(p.price).toLocaleString('en-US')} Ks</span>
+                    <span class="text-sm font-bold text-indigo-600">${formatMoney(p.price)}</span>
                 </button>`;
             const own = data.plans || [], resale = data.resellerPlans || [];
             let html = own.map((p, i) => card(p, i, true)).join('');
@@ -431,7 +431,7 @@ cat << 'HTML' > /var/www/html/mini/index.html
                     </div>
                     ${plans.length ? '<p class="text-xs font-bold text-slate-700">သို့မဟုတ် ငွေလွှဲ၍ တိုးမည်</p>' + plans.map((p, i) => `
                         <button onclick="renewWithPay('${token}', ${i})" class="w-full flex justify-between p-3 border border-slate-200 rounded-xl text-xs font-bold text-slate-800">
-                            <span>${esc(p.gb)} GB · ${esc(p.days)} ရက်</span><span class="text-indigo-600">${Number(p.price).toLocaleString('en-US')} Ks</span>
+                            <span>${esc(p.gb)} GB · ${esc(p.days)} ရက်</span><span class="text-indigo-600">${formatMoney(p.price)}</span>
                         </button>`).join('') : ''}
                 </div>`;
             document.body.appendChild(box);
@@ -465,7 +465,10 @@ cat << 'HTML' > /var/www/html/mini/index.html
             finally { redeemBusy = false; }
         }
 
-        const WORDS = [['Home','ပင်မ'],['Servers','ဆာဗာများ'],['Packages','ပက်ကေ့ချ်'],['User List','User စာရင်း'],['My Users','ကျွန်ုပ်၏ User များ'],['All Servers','ဆာဗာအားလုံး'],['Select server','ဆာဗာရွေးပါ'],['Buy','ဝယ်မည်'],['No packages','Package မရှိသေးပါ'],['Current','လက်ရှိ'],['Expire','သက်တမ်း'],['No expiry','သက်တမ်းမဲ့'],['Active','သုံးနေဆဲ'],['Expired','သက်တမ်းကုန်'],['Blocked','ပိတ်ထား'],['Data Full','Data ကုန်'],['Trial','အစမ်း'],['Switch Server','ဆာဗာပြောင်း'],['Rename','နာမည်ပြောင်း'],['Edit','ပြင်မည်'],['Delete','ဖျက်မည်'],['Cancel','မလုပ်တော့ပါ'],['Save','သိမ်းမည်'],['No VPN keys found.','Key မရှိသေးပါ'],['Available Servers & Switch','ဆာဗာပြောင်းရန်'],['Server ပြောင်းလိုပါက နိုင်ငံကိုဖွင့်ပြီး Server ကိုနှိပ်ပါ။ လက်ကျန် GB နှင့် လက်ကျန်ရက်အတိုင်း အလိုအလျောက် ပြောင်းပေးပါမည်။','Open a country and tap a server. Your remaining data and days carry over.']];
+        const WORDS = [
+            ['Home','ပင်မ'],['Servers','ဆာဗာများ'],['Packages','ပက်ကေ့ချ်များ'],['User List','အသုံးပြုသူစာရင်း'],['My Users','ကျွန်ုပ်၏အသုံးပြုသူများ'],['All Servers','ဆာဗာအားလုံး'],['Select server','ဆာဗာရွေးပါ'],['Buy','ဝယ်မည်'],['No packages','ပက်ကေ့ချ်မရှိသေးပါ'],['Current','လက်ရှိ'],['Expire','သက်တမ်းကုန်ဆုံး'],['No expiry','သက်တမ်းမကုန်'],['Active','အသုံးပြုနေသည်'],['Expired','သက်တမ်းကုန်ပြီ'],['Blocked','ပိတ်ထားသည်'],['Data Full','ဒေတာပြည့်သွားပြီ'],['Trial','အစမ်းသုံး'],['Switch Server','ဆာဗာပြောင်းရန်'],['Rename','အမည်ပြောင်းရန်'],['Edit','ပြင်ဆင်ရန်'],['Delete','ဖျက်ရန်'],['Cancel','မလုပ်တော့ပါ'],['Save','သိမ်းမည်'],['No VPN keys found.','VPN Key မရှိသေးပါ'],['Available Servers & Switch','ရရှိနိုင်သော ဆာဗာများနှင့် ပြောင်းလဲခြင်း'],['Server ပြောင်းလိုပါက နိုင်ငံကိုဖွင့်ပြီး Server ကိုနှိပ်ပါ။ လက်ကျန် GB နှင့် လက်ကျန်ရက်အတိုင်း အလိုအလျောက် ပြောင်းပေးပါမည်။','Open a country and tap a server. Your remaining data and days will carry over automatically.'],
+            ['Connecting...','ချိတ်ဆက်နေသည်...'],['Loading your VPN data...','VPN အချက်အလက်များ ရယူနေသည်...'],['Error loading data','အချက်အလက် ရယူမရပါ'],['Search user name or ID...','အသုံးပြုသူအမည် သို့မဟုတ် ID ရှာရန်...'],['All Servers','ဆာဗာအားလုံး'],['App Downloads (Google Play)','App ဒေါင်းလုဒ်များ (Google Play)'],['Download Outline','Outline ဒေါင်းလုဒ်'],['Download Hiddify','Hiddify ဒေါင်းလုဒ်'],['Available Servers & Switch','ရရှိနိုင်သော ဆာဗာများနှင့် ပြောင်းလဲခြင်း'],['Redeem Code ဖြင့် Key အသစ်ယူရန်','Redeem Code ဖြင့် Key အသစ်ရယူရန်'],['သုံးမည်','အသုံးပြုမည်'],['Days','ရက်'],['Select server','ဆာဗာရွေးပါ'],['No server available','အသုံးပြုနိုင်သော ဆာဗာမရှိပါ'],['No switchable key for this server','ဤဆာဗာသို့ ပြောင်းနိုင်သော Key မရှိပါ'],['Server offline ဖြစ်နေပါသည်','ဆာဗာ Offline ဖြစ်နေပါသည်'],['User Name ပြောင်းရန်','အသုံးပြုသူအမည် ပြောင်းရန်'],['Name updated!','အမည် ပြောင်းပြီးပါပြီ'],['Rename failed','အမည်ပြောင်းမအောင်မြင်ပါ'],['Switching server...','ဆာဗာပြောင်းနေသည်...'],['Switch failed','ဆာဗာပြောင်းမအောင်မြင်ပါ'],['Link not available','Link မရရှိနိုင်ပါ'],['Copied Outline Key!','Outline Key ကူးယူပြီးပါပြီ'],['Copied Hiddify Link!','Hiddify Link ကူးယူပြီးပါပြီ'],['Unlimited','အကန့်အသတ်မရှိ'],['Offline','ချိတ်ဆက်မရပါ'],['Current','လက်ရှိ'],['Select a server','ဆာဗာရွေးချယ်ပါ'],['သက်တမ်းတိုး — ','Renew — '],['ပိတ်မည်','Close'],['Code သုံးမည်','Use Code'],['Code ထည့်ပါ','Enter code'],['Key အသစ် ရပါပြီ','New key created'],['လက်ရှိ လက်ကျန် Data ကို ','Current remaining data will be replaced with '],['အထိ တိုးပြီးပါပြီ',' renewed until '],['တိုးမလား?','Extend?'],['ဝယ်မည်','Buy'],['သက်တမ်းတိုး','Renew'],['ရက်ကျန်','days left'],['ကုန်ပြီ','Expired'],['ဒီနေ့ကုန်မည်','Expires today'],['ရက်','days']
+        ];
         const DICT = {};
         WORDS.forEach(([a, b]) => {
             const [en, my] = /[\u1000-\u109F]/.test(a) ? [b, a] : [a, b];
@@ -473,6 +476,12 @@ cat << 'HTML' > /var/www/html/mini/index.html
         });
         const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } };
         let lang = store('lang') || 'my';
+        let currencySymbol = 'Ks';
+        let currencyPosition = 'after';
+        function formatMoney(value) {
+            const amount = Number(value || 0).toLocaleString('en-US');
+            return currencyPosition === 'before' ? `${currencySymbol} ${amount}` : `${amount} ${currencySymbol}`;
+        }
         function applyLang() {
             const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
             for (let n; (n = walk.nextNode());) {
@@ -480,7 +489,7 @@ cat << 'HTML' > /var/www/html/mini/index.html
                 if (DICT[t] && DICT[t][lang] !== t) n.nodeValue = n.nodeValue.replace(t, DICT[t][lang]);
             }
         }
-        function toggleLang() { lang = lang === 'my' ? 'en' : 'my'; store('lang', lang); applyLang(); }
+        function toggleLang() { lang = lang === 'my' ? 'en' : 'my'; store('lang', lang); applyLang(); renderKeys(); renderServers(); renderPlans(planData); }
         new MutationObserver(applyLang).observe(document.body, { childList: true, subtree: true });
         applyLang();
 
@@ -496,6 +505,14 @@ cat << 'HTML' > /var/www/html/mini/index.html
             if (manual && icon) icon.classList.add('animate-spin');
             try {
                 me = await apiFetch('/api/mini/me');
+                try {
+                    const prefs = await apiFetch('/api/mini/settings');
+                    currencySymbol = String(prefs.currency_symbol || 'Ks').slice(0, 8);
+                    currencyPosition = prefs.currency_position === 'before' ? 'before' : 'after';
+                    if (!store('lang')) lang = prefs.default_language === 'en' ? 'en' : 'my';
+                    store('lang', lang);
+                    applyLang();
+                } catch (e) {}
                 document.getElementById('user-badge').textContent = me.isAdmin ? `👑 Admin · ${me.name}` : me.reseller ? `🤝 Reseller · ${me.reseller}` : `👤 ${me.name}`;
                 document.getElementById('label-tab-main').textContent = me.isAdmin ? 'User List' : me.reseller ? 'My Users' : 'Home';
                 if (!me.isAdmin && !me.reseller) document.querySelector('#btn-tab-main svg, #btn-tab-main i').outerHTML = '<i data-lucide="house" class="w-4 h-4"></i>';
