@@ -211,6 +211,10 @@ vhost() { # name domain
             echo "    listen $HTTPS_PORT ssl;"
             [ $V6 = 1 ] && echo "    listen [::]:$HTTPS_PORT ssl;"
             echo "    server_name $2;"
+            echo "    add_header Strict-Transport-Security \"max-age=31536000\" always;"
+            echo "    add_header X-Content-Type-Options \"nosniff\" always;"
+            echo "    add_header Referrer-Policy \"no-referrer\" always;"
+            echo "    add_header X-Frame-Options \"SAMEORIGIN\" always;"
             echo "    ssl_certificate /etc/letsencrypt/live/$2/fullchain.pem;"
             echo "    ssl_certificate_key /etc/letsencrypt/live/$2/privkey.pem;"
             echo "    ssl_protocols TLSv1.2 TLSv1.3;"
@@ -288,6 +292,30 @@ SEED
 fi
 SERVER_PUBLIC_IP=${SERVER_IP:-$(curl -s ifconfig.me)}
 
+# ============ .env (secrets) + Admin Web account ============
+umask 077
+touch /root/vpn-shop/.env
+chmod 700 /root/vpn-shop
+chmod 600 /root/vpn-shop/.env /root/vpn-shop/*.json
+has_account() {
+    grep -qE '^PANEL_PASS(_HASH)?=' /root/vpn-shop/.env && return 0
+    node -e 'const c=JSON.parse(require("fs").readFileSync("/root/vpn-shop/config.json","utf8"));process.exit(c.panel_user&&c.panel_pass?0:1)' 2>/dev/null
+}
+NEW_PANEL_PASS=""
+if ! has_account; then
+    read -r -p "Admin Web Username (Enter = admin): " PANEL_USER_IN < /dev/tty || die "No terminal for input"
+    PANEL_USER_IN=${PANEL_USER_IN:-admin}
+    while true; do
+        read -r -s -p "Admin Web Password (အနည်းဆုံး ၈ လုံး၊ Enter = အလိုအလျောက်ထုတ်): " PANEL_PASS_IN < /dev/tty || die "No terminal for input"
+        echo
+        [ -z "$PANEL_PASS_IN" ] && { NEW_PANEL_PASS=$(node -p 'require("crypto").randomBytes(12).toString("base64url")'); PANEL_PASS_IN=$NEW_PANEL_PASS; }
+        [ ${#PANEL_PASS_IN} -ge 8 ] && break
+    done
+    U="$PANEL_USER_IN" P="$PANEL_PASS_IN" node -e 'require("fs").appendFileSync("/root/vpn-shop/.env",`PANEL_USER=${JSON.stringify(process.env.U.trim())}\nPANEL_PASS=${JSON.stringify(process.env.P.trim())}\n`)' || die ".env setup failed"
+    unset PANEL_PASS_IN
+    [ -n "$NEW_PANEL_PASS" ] && echo -e "${GREEN}Admin Web Password: ${NEW_PANEL_PASS}${NC}  (ယခုပဲ မှတ်ထားပါ)"
+fi
+
 if command -v pm2 &> /dev/null; then
     pm2 stop vpn-shop 2>/dev/null || true
     pm2 delete vpn-shop 2>/dev/null || true
@@ -352,7 +380,26 @@ process.on('SIGINT', () => { cleanupLock(); process.exit(0); });
 process.on('SIGTERM', () => { cleanupLock(); process.exit(0); });
 
 const app = express();
-app.use(cors({ origin: true, credentials: true }));
+app.disable('x-powered-by');
+// Global API request ceiling; login routes have a stricter dedicated lockout below.
+const apiRateBuckets = new Map();
+app.use((req, res, next) => {
+    if (!req.path.startsWith('/api/')) return next();
+    const ip = getClientIp(req);
+    const now = Date.now();
+    let bucket = apiRateBuckets.get(ip);
+    if (!bucket || now - bucket.startedAt >= 60_000) {
+        bucket = { startedAt: now, count: 0 };
+        apiRateBuckets.set(ip, bucket);
+    }
+    bucket.count++;
+    if (bucket.count > 300) return res.status(429).json({ error: 'Too many requests. Try again shortly.' });
+    if (apiRateBuckets.size > 5000) {
+        for (const [key, value] of apiRateBuckets) if (now - value.startedAt > 120_000) apiRateBuckets.delete(key);
+    }
+    next();
+});
+// CORS မဖွင့်ပါ - Web နှင့် Mini App သည် မိမိ domain မှသာ /api ကို ခေါ်သည်
 const jsonParser = bodyParser.json({ limit: '5mb' });
 // Restore route က login စစ်ပြီးမှ ဖိုင်ကြီးကို ဖတ်ပါမည်
 app.use((req, res, next) => req.path === '/api/backup/restore' ? next() : jsonParser(req, res, next));
@@ -361,6 +408,9 @@ app.use((req, res, next) => req.path === '/api/backup/restore' ? next() : jsonPa
 app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cache-Control', 'no-store');
     next();
 });
 
@@ -401,8 +451,64 @@ const processingTrials = new Set();
 const agent = new https.Agent({ rejectUnauthorized: false, family: 4 });
 const axiosClient = axios.create({ httpsAgent: agent, timeout: 10000, headers: { 'Content-Type': 'application/json' } });
 
+// --- SECRETS (.env, chmod 600) ---
+const ENV_FILE = path.join(__dirname, '.env');
+const SECRET_KEYS = {
+    BOT_TOKEN: 'bot_token', ADMIN_ID: 'admin_id', PANEL_USER: 'panel_user', PANEL_PASS_HASH: 'panel_pass_hash',
+    PANEL_PASS: 'panel_pass', API_URLS: 'api_urls', LOCKED_API_URL: 'locked_api_url'
+};
+function readEnv() {
+    const out = {};
+    let text = '';
+    try { text = fs.readFileSync(ENV_FILE, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    for (const line of text.split('\n')) {
+        const m = line.trim().match(/^([A-Z_]+)=(.*)$/);
+        if (!m) continue;
+        let value = m[2];
+        try { value = JSON.parse(value); } catch (e) {}
+        out[m[1]] = typeof value === 'number' ? m[2] : value;
+    }
+    return out;
+}
+function writePrivate(file, text) {
+    fs.writeFileSync(file + '.tmp', text, { mode: 0o600 });
+    fs.renameSync(file + '.tmp', file);
+}
+function hashPassword(password) {
+    const salt = crypto.randomBytes(16).toString('hex');
+    return `scrypt:${salt}:${crypto.scryptSync(String(password), salt, 32).toString('hex')}`;
+}
+function verifyPassword(password) {
+    const [, salt, hash] = String(config.panel_pass_hash || '').split(':');
+    if (!salt || !hash) return false;
+    const given = crypto.scryptSync(String(password), salt, 32);
+    const stored = Buffer.from(hash, 'hex');
+    return stored.length === given.length && crypto.timingSafeEqual(given, stored);
+}
+// Secret များကို .env ထဲ၊ ကျန် setting များကို config.json ထဲ သိမ်းသည်
+function saveConfig() {
+    if (config.panel_pass) {
+        config.panel_pass_hash = hashPassword(String(config.panel_pass).trim());
+        delete config.panel_pass;
+    }
+    const env = readEnv();
+    const publicConfig = { ...config };
+    for (const [envKey, field] of Object.entries(SECRET_KEYS)) {
+        delete publicConfig[field];
+        if (config[field] !== undefined && config[field] !== '') env[envKey] = config[field];
+        else delete env[envKey];
+    }
+    writePrivate(ENV_FILE, Object.entries(env).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join('\n') + '\n');
+    writePrivate(CONFIG_FILE, JSON.stringify(publicConfig, null, 4));
+}
+
 function loadConfig() {
-    try { if (fs.existsSync(CONFIG_FILE)) config = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch (e) {}
+    try {
+        const next = fs.existsSync(CONFIG_FILE) ? JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) : {};
+        const env = readEnv();
+        for (const [envKey, field] of Object.entries(SECRET_KEYS)) if (env[envKey] !== undefined) next[field] = env[envKey];
+        config = next;
+    } catch (e) {}
     try { if (fs.existsSync(CLAIM_FILE)) claimedUsers = JSON.parse(fs.readFileSync(CLAIM_FILE, 'utf8')); } catch (e) {}
     try { if (fs.existsSync(BLOCKED_FILE)) blockedRegistry = JSON.parse(fs.readFileSync(BLOCKED_FILE, 'utf8')); } catch (e) {}
     try { if (fs.existsSync(RESELLER_FILE)) resellers = JSON.parse(fs.readFileSync(RESELLER_FILE, 'utf8')); } catch (e) {}
@@ -415,13 +521,55 @@ function loadConfig() {
     try { if (fs.existsSync(REDEEM_FILE)) redeemCodes = JSON.parse(fs.readFileSync(REDEEM_FILE, 'utf8')); } catch (e) {}
 }
 loadConfig();
+migrateResellerPasswords();
+// config.json အဟောင်းထဲက secret များကို .env သို့ ရွှေ့သည်
+if (Object.keys(config).length) saveConfig();
 
 function saveOffsets() {
     try { fs.writeFileSync(OFFSET_FILE, JSON.stringify(usageOffsets, null, 4)); } catch (e) {}
 }
 
 function saveResellers() {
-    try { fs.writeFileSync(RESELLER_FILE, JSON.stringify(resellers, null, 4)); } catch (e) {}
+    try {
+        // Normalize any legacy plaintext records before every persistence operation.
+        for (const r of resellers) {
+            if (r && typeof r.password === 'string' && r.password) {
+                r.password_hash = hashResellerPassword(r.password);
+                delete r.password;
+            }
+        }
+        const tmp = RESELLER_FILE + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(resellers, null, 4), { mode: 0o600 });
+        fs.renameSync(tmp, RESELLER_FILE);
+        fs.chmodSync(RESELLER_FILE, 0o600);
+    } catch (e) { console.error('[SECURITY] Could not save reseller database:', e.message); }
+}
+
+// Reseller passwords are stored as salted scrypt hashes, never plaintext.
+function hashResellerPassword(password) {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = crypto.scryptSync(String(password), salt, 32).toString('hex');
+    return `scrypt:${salt}:${hash}`;
+}
+function verifyResellerPassword(password, encoded) {
+    try {
+        const [scheme, salt, hash] = String(encoded || '').split(':');
+        if (scheme !== 'scrypt' || !salt || !/^[a-f0-9]{64}$/i.test(hash || '')) return false;
+        const actual = crypto.scryptSync(String(password), salt, 32);
+        const expected = Buffer.from(hash, 'hex');
+        return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+    } catch (_) { return false; }
+}
+function migrateResellerPasswords() {
+    let changed = false;
+    for (const r of resellers) {
+        if (r && typeof r.password === 'string' && r.password) {
+            r.password_hash = hashResellerPassword(r.password);
+            delete r.password;
+            changed = true;
+        }
+    }
+    if (changed) saveResellers();
 }
 
 function saveUserStates() {
@@ -528,15 +676,12 @@ function issuePanelSession(res) {
     const token = crypto.randomBytes(32).toString('hex');
     panelSessions[token] = { createdAt: now, expiresAt: now + SESSION_TTL_MS };
     savePanelSessions();
-    res.setHeader('Set-Cookie', `vpn_panel_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`);
+    res.setHeader('Set-Cookie', `vpn_panel_session=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`);
     return token;
 }
 
 function requirePanelAuth(req, res, next) {
     loadConfig();
-    if (!config.panel_user || !config.panel_pass) {
-        return next();
-    }
     if (isValidPanelSession(req)) {
         return next();
     }
@@ -742,7 +887,7 @@ app.get('/sub/:srvIdx/:keyId', async (req, res) => {
     try {
         const kRes = await axiosClient.get(`${srv.url}/access-keys`);
         let key = (kRes.data.accessKeys || []).find(k => makeSubToken(srv.url, k.id) === subToken);
-        if (!key && config.sub_legacy_numeric !== false && /^\d+$/.test(subToken)) {
+        if (!key && config.sub_legacy_numeric === true && /^\d+$/.test(subToken)) {
             key = (kRes.data.accessKeys || []).find(k => String(k.id) === subToken);
         }
         if (!key) return res.status(404).send("Key not found");
@@ -823,7 +968,11 @@ function verifyTelegramInitData(initData) {
             .join('\n');
         const secretKey = crypto.createHmac('sha256', 'WebAppData').update(config.bot_token).digest();
         const computed = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
-        if (computed !== hash) return null;
+        const a = Buffer.from(computed), b = Buffer.from(hash);
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+        const authDate = Number(params.get('auth_date'));
+        const age = Date.now() / 1000 - authDate;
+        if (!Number.isFinite(authDate) || age < -30 || age > 24 * 60 * 60) return null;
         const userStr = params.get('user');
         return userStr ? JSON.parse(userStr) : null;
     } catch (e) { return null; }
@@ -1254,48 +1403,10 @@ app.post('/api/restart-bot', requirePanelAuth, (req, res) => {
 });
 
 // --- PANEL AUTHENTICATION (CROSS-BROWSER VPS SYNCED) ---
+// Admin account ကို installer (.env) မှသာ ဖန်တီးသည်၊ Web မှ အသစ်ဖွင့်ခွင့် မရှိပါ
 app.get('/api/auth-status', (req, res) => {
     loadConfig();
-    const hasAccount = !!(config.panel_user && config.panel_pass);
-    const hasLockedApi = !!config.locked_api_url;
-    const authenticated = isValidPanelSession(req);
-    res.json({ hasAccount, hasLockedApi, authenticated });
-});
-
-app.post('/api/verify-initial-api', async (req, res) => {
-    loadConfig();
-    const { apiUrl } = req.body;
-    if (!apiUrl) return res.status(400).json({ error: "API URL is required" });
-
-    if (config.locked_api_url && config.locked_api_url !== apiUrl.trim()) {
-        return res.status(403).json({ error: "Access Denied! Only the first registered API Key is allowed." });
-    }
-
-    try {
-        const cleanUrl = apiUrl.trim().replace(/\/$/, '') + '/server';
-        await axiosClient.get(cleanUrl);
-        if (!config.locked_api_url) {
-            config.locked_api_url = apiUrl.trim();
-            fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
-        }
-        res.json({ success: true, hasAccount: !!(config.panel_user && config.panel_pass) });
-    } catch (e) {
-        res.status(400).json({ error: "Invalid Outline API URL or Server Unreachable" });
-    }
-});
-
-app.post('/api/setup-credentials', (req, res) => {
-    loadConfig();
-    const { username, password } = req.body;
-    if (!username || !password) return res.status(400).json({ error: "Username and Password required" });
-    if (config.panel_user && config.panel_pass) {
-        return res.status(403).json({ error: "Account already exists. Please login." });
-    }
-    config.panel_user = username.trim();
-    config.panel_pass = password.trim();
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
-    const token = issuePanelSession(res);
-    res.json({ success: true, token });
+    res.json({ hasAccount: true, hasLockedApi: true, authenticated: isValidPanelSession(req) });
 });
 
 app.post('/api/panel-login', (req, res) => {
@@ -1308,10 +1419,10 @@ app.post('/api/panel-login', (req, res) => {
     if (!username || !password) {
         return res.status(400).json({ error: "Username and Password required" });
     }
-    if (!config.panel_user || !config.panel_pass) {
+    if (!config.panel_user || !config.panel_pass_hash) {
         return res.status(400).json({ error: "Account not set up yet" });
     }
-    if (username.trim() === config.panel_user && password.trim() === config.panel_pass) {
+    if (String(username).trim() === config.panel_user && verifyPassword(String(password).trim())) {
         clearFailedLogin(ip);
         const token = issuePanelSession(res);
         res.json({ success: true, token });
@@ -1327,7 +1438,7 @@ app.post('/api/panel-logout', (req, res) => {
         delete panelSessions[token];
         savePanelSessions();
     }
-    res.setHeader('Set-Cookie', 'vpn_panel_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
+    res.setHeader('Set-Cookie', 'vpn_panel_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0');
     res.json({ success: true });
 });
 
@@ -1335,12 +1446,14 @@ app.post('/api/change-credentials', requirePanelAuth, (req, res) => {
     loadConfig();
     const { currentPassword, newUsername, newPassword } = req.body;
     if (!newUsername || !newPassword) return res.status(400).json({ error: "New username & password required" });
-    if (config.panel_pass && currentPassword !== config.panel_pass) {
+    if (isRateLimited(getClientIp(req)) || !verifyPassword(String(currentPassword || '').trim())) {
+        recordFailedLogin(getClientIp(req));
         return res.status(401).json({ error: "Current Password is incorrect!" });
     }
     config.panel_user = newUsername.trim();
+    if (newPassword.trim().length < 8) return res.status(400).json({ error: 'Password အနည်းဆုံး ၈ လုံး ထားပါ' });
     config.panel_pass = newPassword.trim();
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
+    saveConfig();
     panelSessions = {};
     const token = issuePanelSession(res);
     res.json({ success: true, token });
@@ -1483,9 +1596,16 @@ app.post('/api/set-offset', requirePanelAuth, (req, res) => {
     }
 });
 
+// Password hash နှင့် Bot Token အပြည့်ကို browser သို့ မပို့ပါ
+function publicView() {
+    const { panel_pass, panel_pass_hash, locked_api_url, ...out } = config;
+    if (out.bot_token) out.bot_token = String(out.bot_token).split(':')[0] + ':••••••••';
+    return out;
+}
+
 app.get('/api/config', requirePanelAuth, (req, res) => {
     loadConfig();
-    res.json({ ...config, resellers, server_ip: process.env.SERVER_IP || '' });
+    res.json({ ...publicView(), resellers: resellers.map(({ username, balance, password_hash }) => ({ username, balance, password: '', password_set: !!password_hash })), server_ip: process.env.SERVER_IP || '' });
 });
 
 // --- SHARED INSTALLER CONFIG (/etc/vpnshop/vpnshop.env) ---
@@ -1519,22 +1639,29 @@ function mergeResellers(current, base, incoming) {
     const result = current.map(r => ({ ...r }));
     const kept = new Set(incoming.map(r => r.orig).filter(Boolean));
     for (const old of base) {
-        if (kept.has(old.username)) continue; // Web မှာ ဖျက်လိုက်သော Reseller
+        if (kept.has(old.username)) continue;
         const i = result.findIndex(r => r.username === old.username);
         if (i !== -1) result.splice(i, 1);
     }
-    const targets = incoming.map(r => r.orig ? result.find(c => c.username === r.orig) : null);
-    incoming.forEach((r, n) => {
-        const { orig, ...data } = r;
+    incoming.forEach(r => {
+        const orig = r.orig || '';
+        const target = orig ? result.find(c => c.username === orig) : null;
+        const data = { username: String(r.username || '').trim(), balance: Number(r.balance) };
+        const newPassword = String(r.password || '');
+        if (!data.username || !Number.isSafeInteger(data.balance) || data.balance < 0) return;
         if (!orig) {
-            if (!result.some(c => c.username === data.username)) result.push(data);
+            if (!newPassword || newPassword.length < 8 || result.some(c => c.username === data.username)) return;
+            result.push({ ...data, password_hash: hashResellerPassword(newPassword) });
             return;
         }
-        const old = base.find(x => x.username === orig);
-        if (!targets[n] || !old) return; // Telegram ဘက်မှာ ဖျက်/နာမည်ပြောင်းပြီးသား
-        for (const f of ['username', 'password', 'balance']) {
-            if (String(data[f]) !== String(old[f])) targets[n][f] = data[f];
+        if (!target || !base.some(x => x.username === orig)) return;
+        target.username = data.username;
+        target.balance = data.balance;
+        if (newPassword) {
+            if (newPassword.length < 8) return;
+            target.password_hash = hashResellerPassword(newPassword);
         }
+        delete target.password;
     });
     return result;
 }
@@ -1543,15 +1670,18 @@ app.post('/api/update-config', requirePanelAuth, (req, res) => {
     try {
         const { resellers: newResellers, reseller_base: resellerBase, ...newConfig } = req.body;
         const sigBefore = botStartSignature(config);
+        for (const f of ['panel_user', 'panel_pass', 'panel_pass_hash', 'locked_api_url']) delete newConfig[f];
+        if (String(newConfig.bot_token || '').includes('•')) delete newConfig.bot_token;
+        loadConfig();
         config = { ...config, ...newConfig };
         syncSharedPort();
         const needBotRestart = (sigBefore !== botStartSignature(config)) || !bot;
-        fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
+        saveConfig();
         if (Array.isArray(newResellers) && Array.isArray(resellerBase)) {
             resellers = mergeResellers(resellers, resellerBase, newResellers);
             saveResellers();
         }
-        res.json({ success: true, config: config });
+        res.json({ success: true, config: publicView() });
         if (needBotRestart) {
             setTimeout(async () => {
                 if (process.env.pm_id !== undefined) {
@@ -1582,7 +1712,7 @@ app.post('/api/change-port', requirePanelAuth, (req, res) => {
         try {
             loadConfig();
             syncSharedPort();
-            fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
+            saveConfig();
             res.json({ success: true, message: `Port changed to ${newPort}` });
         } catch (err) { res.status(500).json({ error: "Failed to write config" }); }
     });
@@ -1704,11 +1834,12 @@ function applyBackup(parsed) {
     loadConfig();
     const restored = { ...files.config };
     // Backup ထဲမှာ မပါရင် လက်ရှိ login / bot အချက်အလက်ကို ဆက်ထားပါ
-    for (const f of ['bot_token', 'admin_id', 'panel_user', 'panel_pass', 'locked_api_url']) {
+    for (const f of ['bot_token', 'admin_id', 'panel_user', 'locked_api_url']) {
         if (!restored[f] && config[f]) restored[f] = config[f];
     }
 
-    const writes = [[CONFIG_FILE, restored]];
+    if (!restored.panel_pass && !restored.panel_pass_hash) restored.panel_pass_hash = config.panel_pass_hash;
+    const writes = [];
     const add = (ok, file, data) => { if (ok) writes.push([file, data]); };
     add(Array.isArray(files.resellers), RESELLER_FILE, files.resellers);
     add(Array.isArray(files.claimed_users), CLAIM_FILE, files.claimed_users);
@@ -1727,9 +1858,11 @@ function applyBackup(parsed) {
 
     const sigBefore = botStartSignature(config);
     // မအောင်မြင်ရင် ပြန်ထားနိုင်ရန် ယခင်အခြေအနေကို memory ထဲမှာ သိမ်းထားပါ
-    const previous = writes.map(([file]) => [file, fs.existsSync(file) ? fs.readFileSync(file) : null]);
+    const previous = [...writes.map(([file]) => file), CONFIG_FILE, ENV_FILE].map(file => [file, fs.existsSync(file) ? fs.readFileSync(file) : null]);
     try {
-        for (const [file, data] of writes) fs.writeFileSync(file, JSON.stringify(data, null, 2));
+        for (const [file, data] of writes) fs.writeFileSync(file, JSON.stringify(data, null, 2), { mode: 0o600 });
+        config = { ...restored };
+        saveConfig();
         if (typeof files.sub_secret === 'string' && files.sub_secret.trim()) {
             fs.writeFileSync(SUB_SECRET_FILE, files.sub_secret.trim(), { mode: 0o600 });
             SUB_SECRET = files.sub_secret.trim();
@@ -1744,7 +1877,7 @@ function applyBackup(parsed) {
     loadConfig();
     if (isPlainObject(files.key_activity)) keyActivity = files.key_activity;
     syncSharedPort();
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 4));
+    saveConfig();
 
     return {
         needRestart: sigBefore !== botStartSignature(config) || !bot,
@@ -1944,6 +2077,7 @@ async function createKeyOnServer(serverIndex, name, limitBytes) {
     const servers = getServers();
     if (!servers[serverIndex]) throw new Error("Invalid Server Index");
     const targetServer = servers[serverIndex];
+    name = String(name).replace(/[<>"'`\\]/g, '');
     const safeLimitBytes = Math.max(0, Math.floor(Number(limitBytes) || 0));
     const res = await axiosClient.post(`${targetServer.url}/access-keys`);
     await axiosClient.put(`${targetServer.url}/access-keys/${res.data.id}/name`, { name: name });
@@ -2205,12 +2339,12 @@ async function startBot() {
                     if (!isAdmin(chatId)) return;
                     const initBalance = parseInt(text.trim(), 10);
                     if (isNaN(initBalance)) return bot.sendMessage(chatId, "❌ ဂဏန်းသီးသန့်သာ ရိုက်ထည့်ပါ:");
-                    const newReseller = { username: state.username, password: state.password, balance: initBalance };
+                    const newReseller = { username: state.username, password_hash: hashResellerPassword(state.password), balance: initBalance };
                     resellers.push(newReseller);
                     saveResellers();
                     delete userStates[chatId];
                     saveUserStates();
-                    return bot.sendMessage(chatId, `✅ <b>Reseller အသစ်ဖွင့်ခြင်း အောင်မြင်ပါသည်!</b>\n\n👤 <b>Username:</b> <code>${escapeHtml(newReseller.username)}</code>\n🔑 <b>Password:</b> <code>${escapeHtml(newReseller.password)}</code>\n💰 <b>Balance:</b> ${newReseller.balance} Ks`, {
+                    return bot.sendMessage(chatId, `✅ <b>Reseller အသစ်ဖွင့်ခြင်း အောင်မြင်ပါသည်!</b>\n\n👤 <b>Username:</b> <code>${escapeHtml(newReseller.username)}</code>\n🔑 <b>Password:</b> <code>${escapeHtml(state.password)}</code>\n💰 <b>Balance:</b> ${newReseller.balance} Ks`, {
                         parse_mode: 'HTML',
                         reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true }
                     });
@@ -2254,7 +2388,7 @@ async function startBot() {
                     const newPass = text.trim();
                     const rIndex = resellers.findIndex(r => r.username === targetReseller);
                     if (rIndex !== -1) {
-                        resellers[rIndex].password = newPass;
+                        resellers[rIndex].password_hash = hashResellerPassword(newPass); delete resellers[rIndex].password;
                         saveResellers();
                         bot.sendMessage(chatId, `✅ <b>Password ပြောင်းလဲခြင်း အောင်မြင်ပါသည်!</b>\n\n👤 Reseller: <code>${escapeHtml(targetReseller)}</code>\n🔑 New Password: <tg-spoiler>${escapeHtml(newPass)}</tg-spoiler>`, {
                             parse_mode: 'HTML',
@@ -2313,22 +2447,36 @@ async function startBot() {
                 }
 
                 if (state.status === 'RESELLER_LOGIN_USER') {
-                    userStates[chatId].username = text.trim();
-                    userStates[chatId].status = 'RESELLER_LOGIN_PASS';
+                    hideMessages(chatId, [msg.message_id]);
+                    state.username = text.trim();
+                    state.status = 'RESELLER_LOGIN_PASS';
                     saveUserStates();
-                    return bot.sendMessage(chatId, "🔑 Enter <b>Password</b>:", { parse_mode: 'HTML' });
+                    const ask = await bot.sendMessage(chatId, "🔑 Enter <b>Password</b>:", { parse_mode: 'HTML' });
+                    state.cleanup = [...(state.cleanup || []), ask.message_id];
+                    saveUserStates();
+                    return;
                 }
                 if (state.status === 'RESELLER_LOGIN_PASS') {
                     const username = userStates[chatId].username;
                     const password = text.trim();
-                    const reseller = resellers.find(r => r.username === username && r.password === password);
+                    hideMessages(chatId, [msg.message_id, ...(state.cleanup || [])]);
+                    // Drop the stored username as soon as credentials are consumed.
+                    delete userStates[chatId].username;
+                    if (isRateLimited(`tg:${chatId}`)) {
+                        delete userStates[chatId];
+                        saveUserStates();
+                        return bot.sendMessage(chatId, "⛔ Login အမှားများနေပါသည်။ ၁၅ မိနစ်အကြာမှ ပြန်ကြိုးစားပါ", { reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true } });
+                    }
+                    const reseller = resellers.find(r => r.username === username && verifyResellerPassword(password, r.password_hash));
                     if (reseller) {
+                        clearFailedLogin(`tg:${chatId}`);
                         resellerSessions[chatId] = reseller.username;
                         saveResellerSessions();
                         delete userStates[chatId];
                         saveUserStates();
-                        bot.sendMessage(chatId, `✅ <b>Login Success!</b>\n👤 Owner: ${escapeHtml(reseller.username)}\n💰 Balance: ${reseller.balance} Ks`, { parse_mode: 'HTML', reply_markup: { keyboard: getResellerMenu(reseller.username, reseller.balance), resize_keyboard: true } });
+                        bot.sendMessage(chatId, `✅ <b>Login Success!</b>\n💰 Balance: ${reseller.balance} Ks`, { parse_mode: 'HTML', reply_markup: { keyboard: getResellerMenu(reseller.username, reseller.balance), resize_keyboard: true } });
                     } else {
+                        recordFailedLogin(`tg:${chatId}`);
                         delete userStates[chatId];
                         saveUserStates();
                         bot.sendMessage(chatId, "❌ <b>Login Failed!</b>", { parse_mode: 'HTML', reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true } });
@@ -2494,9 +2642,12 @@ async function startBot() {
             }
 
             if (text === BTN.reseller) {
-                userStates[chatId] = { status: 'RESELLER_LOGIN_USER' };
+                const state = userStates[chatId] = { status: 'RESELLER_LOGIN_USER' };
                 saveUserStates();
-                return bot.sendMessage(chatId, "🔐 <b>Reseller Login</b>\n\nPlease enter your <b>Username</b>:", { parse_mode: 'HTML', reply_markup: { remove_keyboard: true } });
+                const ask = await bot.sendMessage(chatId, "🔐 <b>Reseller Login</b>\n\nPlease enter your <b>Username</b>:", { parse_mode: 'HTML', reply_markup: { remove_keyboard: true } });
+                state.cleanup = [msg.message_id, ask.message_id];
+                saveUserStates();
+                return;
             }
 
             if (text === BTN.trial) {
@@ -3001,7 +3152,7 @@ async function startBot() {
                         const reseller = resellers.find(r => r.username === targetReseller);
                         if (!reseller) return bot.sendMessage(chatId, "❌ Reseller မတွေ့ပါ။");
 
-                        const msg = `👤 <b>Reseller Details &amp; Management</b>\n--------------------------------\n🆔 <b>Username:</b> <code>${escapeHtml(reseller.username)}</code>\n🔑 <b>Password:</b> <code>${escapeHtml(reseller.password)}</code>\n💰 <b>Balance:</b> ${reseller.balance} Ks\n\nပြုလုပ်လိုသည့် လုပ်ဆောင်ချက်ကို ရွေးချယ်ပါ-`;
+                        const msg = `👤 <b>Reseller Details &amp; Management</b>\n--------------------------------\n🆔 <b>Username:</b> <code>${escapeHtml(reseller.username)}</code>\n🔑 <b>Password:</b> <code>••••••••</code>\n💰 <b>Balance:</b> ${reseller.balance} Ks\n\nပြုလုပ်လိုသည့် လုပ်ဆောင်ချက်ကို ရွေးချယ်ပါ-`;
                         const kb = [
                             [{ text: "✏️ Edit Username", callback_data: `red_user_${reseller.username}` }, { text: "🔑 Edit Password", callback_data: `red_pass_${reseller.username}` }],
                             [{ text: "💰 Set / Edit Balance", callback_data: `red_bal_${reseller.username}` }, { text: "👥 View Created Keys", callback_data: `admin_rlist_${reseller.username}` }],
