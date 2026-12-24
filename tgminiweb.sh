@@ -50,6 +50,13 @@ cat << 'HTML' > /var/www/html/mini/index.html
             color: #64748b;
             background-color: transparent;
         }
+        html.dark body { background:#0f172a; color:#e2e8f0; }
+        html.dark :is(.bg-white, header, nav) { background-color:#1e293b !important; }
+        html.dark :is(.bg-slate-50, .bg-slate-100, .bg-indigo-50, .bg-purple-50) { background-color:#334155 !important; }
+        html.dark :is(.text-slate-900, .text-slate-800, .text-slate-700, .text-slate-600, .text-slate-500) { color:#e2e8f0 !important; }
+        html.dark :is(.text-indigo-600, .text-indigo-700, .text-indigo-800, .text-purple-700) { color:#a5b4fc !important; }
+        html.dark :is(.border-slate-100, .border-slate-200) { border-color:#475569 !important; }
+        html.dark .tab-btn.active { background-color:#4f46e5; }
     </style>
 </head>
 <body class="min-h-screen pb-28 antialiased">
@@ -66,6 +73,8 @@ cat << 'HTML' > /var/www/html/mini/index.html
             </div>
         </div>
         <div class="flex items-center gap-2 ml-auto mr-2">
+            <button onclick="toggleTheme()" aria-label="Theme" class="p-2 bg-slate-100 rounded-xl"><i data-lucide="sun-moon" class="w-4 h-4"></i></button>
+            <button onclick="toggleLang()" aria-label="Language" class="p-2 bg-slate-100 rounded-xl"><i data-lucide="languages" class="w-4 h-4"></i></button>
             <button id="web-btn" onclick="openPanel()" class="hidden px-3 py-2 bg-indigo-50 text-indigo-700 rounded-xl text-xs font-bold flex items-center gap-1.5">
                 <i data-lucide="monitor" class="w-4 h-4"></i> Web
             </button>
@@ -98,9 +107,10 @@ cat << 'HTML' > /var/www/html/mini/index.html
                     <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-2.5"></i>
                     <input type="text" id="search-input" oninput="renderKeys()" placeholder="Search user name or ID..." class="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500">
                 </div>
-                <select id="server-filter" onchange="renderKeys()" class="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500">
-                    <option value="all">All Servers</option>
-                </select>
+                <input type="hidden" id="server-filter" value="all">
+                <button onclick="openServerFilter()" class="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 flex items-center gap-2">
+                    <i data-lucide="menu" class="w-4 h-4"></i><span id="server-filter-label">All Servers</span>
+                </button>
             </div>
 
             <div id="keys-container" class="space-y-3"></div>
@@ -308,21 +318,87 @@ cat << 'HTML' > /var/www/html/mini/index.html
             else window.open(PANEL_URL, '_blank');
         }
 
+        function openDrawer(title, items, onPick) {
+            const wrap = document.createElement('div');
+            wrap.className = 'fixed inset-0 bg-slate-900/60 z-50 flex items-end justify-center';
+            wrap.innerHTML = `<div class="bg-white w-full max-w-lg rounded-t-3xl p-4 max-h-[70vh] overflow-y-auto">
+                <p class="text-sm font-bold text-slate-900 pb-2">${title}</p>
+                ${items.map((x, i) => `<button data-i="${i}" class="w-full py-3 border-t border-slate-100 text-left text-sm text-slate-800">${esc(x.label)}</button>`).join('')}
+            </div>`;
+            wrap.onclick = e => {
+                const b = e.target.closest('[data-i]');
+                if (b) onPick(items[b.dataset.i]);
+                if (b || e.target === wrap) wrap.remove();
+            };
+            document.body.appendChild(wrap);
+        }
+
+        const flagEmoji = name => {
+            const code = countryOf(name)[0];
+            return code && !/[\u{1F1E6}-\u{1F1FF}]/u.test(name) ? String.fromCodePoint(...[...code].map(c => 0x1F1E6 + c.charCodeAt(0) - 97)) + ' ' : '';
+        };
+        const serverItems = list => list.map(s => ({ value: s.index, label: flagEmoji(s.name) + s.name }));
+
+        function openServerFilter() {
+            openDrawer('Select server', [{ value: 'all', label: 'All Servers' }, ...serverItems(allServers)], x => {
+                document.getElementById('server-filter').value = x.value;
+                document.getElementById('server-filter-label').textContent = x.label;
+                renderKeys();
+            });
+        }
+
+        let planData = {}, picked = null;
         function renderPlans(data) {
-            const group = (title, list) => list.length ? `
-                <h2 class="text-sm font-bold text-slate-900">${title}</h2>
-                ${list.map(p => `
-                <div class="bg-white rounded-2xl p-4 border border-slate-200 flex items-center justify-between gap-3">
-                    <div>
-                        <p class="text-sm font-bold text-slate-900">${esc(p.gb)} GB</p>
-                        <p class="text-[11px] text-slate-500">${esc(p.days)} ရက်</p>
-                    </div>
-                    <p class="text-sm font-bold text-indigo-600">${Number(p.price).toLocaleString('en-US')} Ks</p>
-                </div>`).join('')}` : '';
-            const html = group('Packages', data.plans || []) + group('Reseller packages', data.resellerPlans || []);
-            document.getElementById('plans-container').innerHTML = !html
-                ? '<p class="p-8 text-center text-xs text-slate-400">Package မရှိသေးပါ</p>'
-                : html + (me.isAdmin ? '' : '<button onclick="tg && tg.close()" class="w-full py-3 bg-indigo-600 text-white rounded-xl text-sm font-bold">Bot ထဲသို့ ပြန်သွားပြီး ဝယ်မည်</button>');
+            planData = data;
+            const card = (p, i, canPick) => `
+                <button ${canPick ? `onclick="picked = ${i}; renderPlans(planData)"` : 'disabled'} class="w-full text-left bg-white rounded-2xl p-4 border-2 ${canPick && picked === i ? 'border-indigo-600' : 'border-slate-200'} flex items-center justify-between gap-3">
+                    <span class="text-sm font-bold text-slate-900">${esc(p.gb)} GB<br><span class="text-[11px] font-normal text-slate-500">${esc(p.days)} Days</span></span>
+                    <span class="text-sm font-bold text-indigo-600">${Number(p.price).toLocaleString('en-US')} Ks</span>
+                </button>`;
+            const own = data.plans || [], resale = data.resellerPlans || [];
+            let html = own.map((p, i) => card(p, i, true)).join('');
+            if (own.length) html += `<button onclick="buyPlan()" ${picked === null ? 'disabled' : ''} class="w-full py-3 bg-indigo-600 disabled:opacity-40 text-white rounded-xl text-sm font-bold">Buy</button>`;
+            if (resale.length) html += '<h2 class="text-sm font-bold text-slate-900">Reseller packages</h2>' + resale.map((p, i) => card(p, i, false)).join('');
+            document.getElementById('plans-container').innerHTML = html || '<p class="p-8 text-center text-xs text-slate-400">No packages</p>';
+        }
+
+        function buyPlan() {
+            const planIndex = picked;
+            const list = allServers.filter(s => s.online && (me.isAdmin || s.enabled));
+            if (!list.length) return showToast('No server available', true);
+            openDrawer('Select server', serverItems(list), async x => {
+                try {
+                    await apiFetch('/api/mini/buy', { method: 'POST', body: JSON.stringify({ planIndex, serverIndex: x.value }) });
+                    showToast('✅ Bot');
+                    if (tg) tg.close();
+                } catch (err) { showToast(err.message, true); }
+            });
+        }
+
+        const WORDS = [['Home','ပင်မ'],['Servers','ဆာဗာများ'],['Packages','ပက်ကေ့ချ်'],['User List','User စာရင်း'],['My Users','ကျွန်ုပ်၏ User များ'],['All Servers','ဆာဗာအားလုံး'],['Select server','ဆာဗာရွေးပါ'],['Buy','ဝယ်မည်'],['No packages','Package မရှိသေးပါ'],['Current','လက်ရှိ'],['Expire','သက်တမ်း'],['No expiry','သက်တမ်းမဲ့'],['Active','သုံးနေဆဲ'],['Expired','သက်တမ်းကုန်'],['Blocked','ပိတ်ထား'],['Data Full','Data ကုန်'],['Trial','အစမ်း'],['Switch Server','ဆာဗာပြောင်း'],['Rename','နာမည်ပြောင်း'],['Edit','ပြင်မည်'],['Delete','ဖျက်မည်'],['Cancel','မလုပ်တော့ပါ'],['Save','သိမ်းမည်'],['No VPN keys found.','Key မရှိသေးပါ'],['Available Servers & Switch','ဆာဗာပြောင်းရန်'],['Server ပြောင်းလိုပါက နိုင်ငံကိုဖွင့်ပြီး Server ကိုနှိပ်ပါ။ လက်ကျန် GB နှင့် လက်ကျန်ရက်အတိုင်း အလိုအလျောက် ပြောင်းပေးပါမည်။','Open a country and tap a server. Your remaining data and days carry over.']];
+        const DICT = {};
+        WORDS.forEach(([a, b]) => {
+            const [en, my] = /[\u1000-\u109F]/.test(a) ? [b, a] : [a, b];
+            DICT[en] = DICT[my] = { en, my };
+        });
+        const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } };
+        let lang = store('lang') || 'my';
+        function applyLang() {
+            const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            for (let n; (n = walk.nextNode());) {
+                const t = n.nodeValue.trim();
+                if (DICT[t] && DICT[t][lang] !== t) n.nodeValue = n.nodeValue.replace(t, DICT[t][lang]);
+            }
+        }
+        function toggleLang() { lang = lang === 'my' ? 'en' : 'my'; store('lang', lang); applyLang(); }
+        new MutationObserver(applyLang).observe(document.body, { childList: true, subtree: true });
+        applyLang();
+
+        const setTheme = t => document.documentElement.classList.toggle('dark', t === 'dark');
+        setTheme(store('theme') || (tg && tg.colorScheme) || 'light');
+        function toggleTheme() {
+            const t = document.documentElement.classList.contains('dark') ? 'light' : 'dark';
+            store('theme', t); setTheme(t);
         }
 
         async function loadAllData(manual = false) {
@@ -331,7 +407,8 @@ cat << 'HTML' > /var/www/html/mini/index.html
             try {
                 me = await apiFetch('/api/mini/me');
                 document.getElementById('user-badge').textContent = me.isAdmin ? `👑 Admin · ${me.name}` : me.reseller ? `🤝 Reseller · ${me.reseller}` : `👤 ${me.name}`;
-                document.getElementById('label-tab-main').textContent = me.isAdmin ? 'User List' : me.reseller ? 'My Users' : 'My Keys';
+                document.getElementById('label-tab-main').textContent = me.isAdmin ? 'User List' : me.reseller ? 'My Users' : 'Home';
+                if (!me.isAdmin && !me.reseller) document.querySelector('#btn-tab-main svg, #btn-tab-main i').outerHTML = '<i data-lucide="house" class="w-4 h-4"></i>';
                 if (me.isAdmin || me.reseller) document.getElementById('admin-filters').classList.remove('hidden');
                 document.getElementById('web-btn').classList.toggle('hidden', !me.isAdmin);
                 document.getElementById('downloads').classList.toggle('hidden', !!me.isAdmin);
@@ -345,12 +422,6 @@ cat << 'HTML' > /var/www/html/mini/index.html
                 ]);
                 allKeys = keys;
                 allServers = servers;
-
-                const filterSel = document.getElementById('server-filter');
-                const prevVal = filterSel.value;
-                filterSel.innerHTML = '<option value="all">All Servers</option>' +
-                    allServers.map(s => `<option value="${s.index}">${s.name}</option>`).join('');
-                if ([...filterSel.options].some(o => o.value === prevVal)) filterSel.value = prevVal;
 
                 renderKeys();
                 renderServers();
