@@ -333,11 +333,11 @@ cat << 'HTML' > /var/www/html/mini/index.html
             document.body.appendChild(wrap);
         }
 
-        const flagEmoji = name => {
-            const code = countryOf(name)[0];
+        const flagEmoji = (name, saved) => {
+            const code = countryOf(name, saved)[0];
             return code && !/[\u{1F1E6}-\u{1F1FF}]/u.test(name) ? String.fromCodePoint(...[...code].map(c => 0x1F1E6 + c.charCodeAt(0) - 97)) + ' ' : '';
         };
-        const serverItems = list => list.map(s => ({ value: s.index, label: flagEmoji(s.name) + s.name }));
+        const serverItems = list => list.map(s => ({ value: s.index, label: flagEmoji(s.name, s.country) + s.name }));
 
         function openServerFilter() {
             openDrawer('Select server', [{ value: 'all', label: 'All Servers' }, ...serverItems(allServers)], x => {
@@ -543,7 +543,9 @@ cat << 'HTML' > /var/www/html/mini/index.html
         const openGroups = new Set();
         let groupsReady = false;
 
-        function countryOf(name) {
+        function countryOf(name, code) {
+            const saved = code && COUNTRIES.find(c => c[0] === code.toLowerCase());
+            if (saved) return saved;
             const flag = name.match(/[\u{1F1E6}-\u{1F1FF}]{2}/u);
             if (flag) {
                 const code = [...flag[0]].map(c => String.fromCharCode(c.codePointAt(0) - 0x1F1E6 + 97)).join('');
@@ -566,7 +568,7 @@ cat << 'HTML' > /var/www/html/mini/index.html
             const switchable = allKeys.filter(k => k.canSwitch);
             const groups = new Map();
             allServers.forEach(s => {
-                const [code, country] = countryOf(s.name);
+                const [code, country] = countryOf(s.name, s.country);
                 if (!groups.has(country)) groups.set(country, { code, servers: [] });
                 groups.get(country).servers.push(s);
             });
