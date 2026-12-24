@@ -321,8 +321,7 @@ cat << 'HTML' > /var/www/html/mini/index.html
 
         const PANEL_URL = '__PANEL_URL__';
         function openPanel() {
-            // Telegram ထဲမှာပဲ ဖွင့်ရန် (hash ထဲက tgWebApp data ကိုပါ သယ်သွားသည်)
-            if (tg && tg.initData) window.location.href = PANEL_URL + window.location.hash;
+            if (tg && tg.initData) tg.openLink(PANEL_URL);
             else window.open(PANEL_URL, '_blank');
         }
 
