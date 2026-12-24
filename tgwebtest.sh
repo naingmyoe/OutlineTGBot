@@ -405,6 +405,21 @@ cat << 'EOF' > /var/www/html/admin/index.html
                                         <input type="text" id="conf-mini-app-url" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono outline-none focus:bg-white focus:ring-2 focus:ring-purple-500" placeholder="https://example.com/mini/">
                                         <p class="text-[11px] text-slate-400 mt-1">* အလွတ်ထားပါက Subscription Domain ၏ /mini/ လမ်းကြောင်းကို အလိုအလျောက်သုံးပါမည်</p>
                                     </div>
+                                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-100">
+                                        <div class="sm:col-span-1">
+                                            <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Mini App Currency Symbol</label>
+                                            <input type="text" id="conf-currency-symbol" maxlength="8" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm" placeholder="Ks">
+                                        </div>
+                                        <div>
+                                            <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Symbol Position</label>
+                                            <select id="conf-currency-position" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm"><option value="after">After (1000 Ks)</option><option value="before">Before (Ks 1000)</option></select>
+                                        </div>
+                                        <div>
+                                            <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Default Language</label>
+                                            <select id="conf-mini-language" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm"><option value="my">မြန်မာ</option><option value="en">English</option></select>
+                                        </div>
+                                    </div>
+                                    <p class="text-[11px] text-slate-400">Currency symbol နှင့် Default Language ကို Mini App တွင် အသုံးပြုပါမည်။ User က Language ခလုတ်ဖြင့် မိမိဘာသာ ပြောင်းနိုင်ပါသည်။</p>
                                 </div>
                             </div>
 
@@ -1020,6 +1035,9 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 document.getElementById('conf-shop-title').value = config.shop_title || 'UK OUTLINE VPN';
                 document.getElementById('conf-sub-domain').value = config.sub_domain || '';
                 document.getElementById('conf-mini-app-url').value = config.mini_app_url || '';
+                document.getElementById('conf-currency-symbol').value = config.currency_symbol || 'Ks';
+                document.getElementById('conf-currency-position').value = config.currency_position === 'before' ? 'before' : 'after';
+                document.getElementById('conf-mini-language').value = config.mini_default_language === 'en' ? 'en' : 'my';
 
                 try {
                     const offRes = await fetch(`${nodeApi}/offsets`);
@@ -1500,6 +1518,9 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 shop_title: document.getElementById('conf-shop-title').value.trim(),
                 sub_domain: document.getElementById('conf-sub-domain').value.trim(),
                 mini_app_url: document.getElementById('conf-mini-app-url').value.trim(),
+                currency_symbol: (document.getElementById('conf-currency-symbol').value.trim() || 'Ks').slice(0, 8),
+                currency_position: document.getElementById('conf-currency-position').value === 'before' ? 'before' : 'after',
+                mini_default_language: document.getElementById('conf-mini-language').value === 'en' ? 'en' : 'my',
                 bot_token: document.getElementById('conf-bot-token').value,
                 admin_id: document.getElementById('conf-tg-id').value,
                 admin_username: document.getElementById('conf-admin-user').value,
