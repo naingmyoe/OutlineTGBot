@@ -979,11 +979,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
 
                 let rawUrls = config.api_urls || [];
                 serverList = [];
-                const seenUrls = new Set();
                 rawUrls.forEach(item => {
-                    const u = String(typeof item === 'string' ? item : item.url).trim().replace(/\/+$/, '');
-                    if (seenUrls.has(u)) return;
-                    seenUrls.add(u);
                     if(typeof item === 'string') serverList.push({ name: "Server", url: item });
                     else serverList.push(item);
                 });
@@ -1307,8 +1303,6 @@ cat << 'EOF' > /var/www/html/admin/index.html
             if(!url) return showToast("Missing", "API URL is required", "warn");
             const country = document.getElementById('new-server-country').value;
             if(!country) return showToast("Missing", "Country ရွေးပါ", "warn");
-            const clean = u => String(u).trim().replace(/\/+$/, '');
-            if(serverList.some((s, i) => i !== editingServerIndex && clean(s.url) === clean(url))) return showToast("Duplicate", "ဒီ API URL ထည့်ပြီးသားပါ", "warn");
             if (editingServerIndex > -1) {
                 serverList[editingServerIndex] = { country: country, name: name || "Server", url: url, enabled: serverList[editingServerIndex].enabled !== false };
                 editingServerIndex = -1;
