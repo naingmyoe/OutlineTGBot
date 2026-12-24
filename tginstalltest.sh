@@ -1020,6 +1020,16 @@ app.get('/api/mini/me', requireMiniAuth, (req, res) => {
     res.json({ id: req.tgUser.id, name: req.tgUser.first_name || '', isAdmin: req.isAdmin, reseller: getResellerOf(req.tgUser.id) });
 });
 
+// Mini App presentation settings: safe, non-secret values only
+app.get('/api/mini/settings', requireMiniAuth, (req, res) => {
+    loadConfig();
+    const symbol = String(config.currency_symbol || 'Ks').trim().slice(0, 8) || 'Ks';
+    const position = config.currency_position === 'before' ? 'before' : 'after';
+    const defaultLanguage = config.mini_default_language === 'en' ? 'en' : 'my';
+    res.set('Cache-Control', 'no-store');
+    res.json({ currency_symbol: symbol, currency_position: position, default_language: defaultLanguage });
+});
+
 app.get('/api/mini/plans', requireMiniAuth, (req, res) => {
     loadConfig();
     const pick = list => (list || []).map(p => ({ days: p.days, gb: p.gb, price: p.price }));
