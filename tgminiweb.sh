@@ -147,6 +147,13 @@ cat << 'HTML' > /var/www/html/mini/index.html
 
         <!-- TAB 3: PACKAGES -->
         <section id="tab-packages" class="hidden space-y-3">
+            <div class="bg-white border border-slate-200 rounded-2xl p-4 space-y-2">
+                <label for="redeem-code" class="block text-sm font-bold text-slate-900">Redeem Code ဖြင့် Key အသစ်ယူရန်</label>
+                <div class="flex gap-2">
+                    <input id="redeem-code" autocomplete="off" autocapitalize="characters" maxlength="20" placeholder="XXXX-XXXX-XXXX" class="min-w-0 flex-1 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm uppercase outline-none">
+                    <button onclick="redeemNew()" class="px-4 bg-indigo-600 text-white rounded-xl text-xs font-bold">သုံးမည်</button>
+                </div>
+            </div>
             <div id="plans-container" class="space-y-3"></div>
         </section>
 
@@ -375,6 +382,89 @@ cat << 'HTML' > /var/www/html/mini/index.html
             });
         }
 
+        const askCode = code => apiFetch('/api/mini/redeem-check', { method: 'POST', body: JSON.stringify({ code }) });
+        let redeemBusy = false;
+
+        async function redeemNew() {
+            const code = document.getElementById('redeem-code').value.trim();
+            if (!code) return showToast('Code ထည့်ပါ', true);
+            try {
+                const c = await askCode(code);
+                const list = allServers.filter(s => s.online && (me.isAdmin || s.enabled));
+                if (!list.length) return showToast('No server available', true);
+                openDrawer(`${c.gb} GB · ${c.days} ရက် — ဆာဗာရွေးပါ`, serverItems(list), async x => {
+                    if (redeemBusy || !confirm(`${c.gb} GB · ${c.days} ရက် Key အသစ်ယူမလား?`)) return;
+                    redeemBusy = true;
+                    try {
+                        await apiFetch('/api/mini/redeem-new', { method: 'POST', body: JSON.stringify({ code, serverIndex: x.value }) });
+                        document.getElementById('redeem-code').value = '';
+                        showToast('✅ Key အသစ် ရပါပြီ');
+                        switchTab('main');
+                        await loadAllData();
+                    } catch (err) { showToast(err.message, true); }
+                    finally { redeemBusy = false; }
+                });
+            } catch (err) { showToast(err.message, true); }
+        }
+
+        function closeRenew() { document.getElementById('renew-modal')?.remove(); }
+
+        function openRenew(token) {
+            const k = allKeys.find(x => x.token === token);
+            if (!k) return;
+            closeRenew();
+            const plans = k.canPayRenew ? (planData?.plans || []) : [];
+            const box = document.createElement('div');
+            box.id = 'renew-modal';
+            box.className = 'fixed inset-0 z-50 bg-black/50 flex items-end justify-center';
+            box.onclick = e => { if (e.target === box) closeRenew(); };
+            box.innerHTML = `
+                <div class="bg-white w-full max-w-lg rounded-t-3xl p-4 space-y-3 max-h-[80vh] overflow-y-auto">
+                    <div class="flex items-center justify-between gap-2">
+                        <h3 class="text-sm font-bold text-slate-900 truncate">သက်တမ်းတိုး — ${esc(k.name)}</h3>
+                        <button onclick="closeRenew()" class="px-3 py-1.5 text-xs text-slate-500">ပိတ်မည်</button>
+                    </div>
+                    <p class="text-[11px] text-slate-500">ရက်ကို လက်ကျန်ရက်ပေါ် ထပ်ပေါင်းပြီး Data ကို package အသစ်၏ GB ဖြင့် အစားထိုးပါမည်</p>
+                    <div class="flex gap-2">
+                        <input id="renew-code" autocomplete="off" autocapitalize="characters" maxlength="20" placeholder="Redeem Code" class="min-w-0 flex-1 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm uppercase outline-none">
+                        <button onclick="renewWithCode('${token}')" class="px-4 bg-emerald-600 text-white rounded-xl text-xs font-bold">Code သုံးမည်</button>
+                    </div>
+                    ${plans.length ? '<p class="text-xs font-bold text-slate-700">သို့မဟုတ် ငွေလွှဲ၍ တိုးမည်</p>' + plans.map((p, i) => `
+                        <button onclick="renewWithPay('${token}', ${i})" class="w-full flex justify-between p-3 border border-slate-200 rounded-xl text-xs font-bold text-slate-800">
+                            <span>${esc(p.gb)} GB · ${esc(p.days)} ရက်</span><span class="text-indigo-600">${Number(p.price).toLocaleString('en-US')} Ks</span>
+                        </button>`).join('') : ''}
+                </div>`;
+            document.body.appendChild(box);
+        }
+
+        async function renewWithCode(token) {
+            const code = document.getElementById('renew-code').value.trim();
+            if (!code) return showToast('Code ထည့်ပါ', true);
+            if (redeemBusy) return;
+            redeemBusy = true;
+            try {
+                const c = await askCode(code);
+                if (!confirm(`${c.gb} GB · ${c.days} ရက် တိုးမလား?\nလက်ရှိ လက်ကျန် Data ကို ${c.gb} GB ဖြင့် အစားထိုးပါမည်`)) return;
+                const r = await apiFetch('/api/mini/renew-code', { method: 'POST', body: JSON.stringify({ token, code }) });
+                closeRenew();
+                showToast(`✅ ${r.expireDate} အထိ တိုးပြီးပါပြီ`);
+                await loadAllData();
+            } catch (err) { showToast(err.message, true); }
+            finally { redeemBusy = false; }
+        }
+
+        async function renewWithPay(token, planIndex) {
+            if (redeemBusy) return;
+            redeemBusy = true;
+            try {
+                await apiFetch('/api/mini/renew-pay', { method: 'POST', body: JSON.stringify({ token, planIndex }) });
+                closeRenew();
+                showToast('✅ Bot');
+                if (tg) tg.close();
+            } catch (err) { showToast(err.message, true); }
+            finally { redeemBusy = false; }
+        }
+
         const WORDS = [['Home','ပင်မ'],['Servers','ဆာဗာများ'],['Packages','ပက်ကေ့ချ်'],['User List','User စာရင်း'],['My Users','ကျွန်ုပ်၏ User များ'],['All Servers','ဆာဗာအားလုံး'],['Select server','ဆာဗာရွေးပါ'],['Buy','ဝယ်မည်'],['No packages','Package မရှိသေးပါ'],['Current','လက်ရှိ'],['Expire','သက်တမ်း'],['No expiry','သက်တမ်းမဲ့'],['Active','သုံးနေဆဲ'],['Expired','သက်တမ်းကုန်'],['Blocked','ပိတ်ထား'],['Data Full','Data ကုန်'],['Trial','အစမ်း'],['Switch Server','ဆာဗာပြောင်း'],['Rename','နာမည်ပြောင်း'],['Edit','ပြင်မည်'],['Delete','ဖျက်မည်'],['Cancel','မလုပ်တော့ပါ'],['Save','သိမ်းမည်'],['No VPN keys found.','Key မရှိသေးပါ'],['Available Servers & Switch','ဆာဗာပြောင်းရန်'],['Server ပြောင်းလိုပါက နိုင်ငံကိုဖွင့်ပြီး Server ကိုနှိပ်ပါ။ လက်ကျန် GB နှင့် လက်ကျန်ရက်အတိုင်း အလိုအလျောက် ပြောင်းပေးပါမည်။','Open a country and tap a server. Your remaining data and days carry over.']];
         const DICT = {};
         WORDS.forEach(([a, b]) => {
@@ -481,6 +571,8 @@ cat << 'HTML' > /var/www/html/mini/index.html
                         ${k.canRename ? `<button onclick="openRenameModal('${k.token}')" class="py-2 bg-slate-100 text-slate-700 rounded-xl text-[11px] font-bold">Rename</button>` : ''}
                     </div>` : '';
 
+                const renewRow = k.canRenew ? `<button onclick="openRenew('${k.token}')" class="w-full py-2.5 bg-emerald-600 text-white rounded-xl text-xs font-bold">သက်တမ်းတိုးမည်</button>` : '';
+
                 return `
                 <article class="bg-white rounded-2xl p-4 border border-slate-200 space-y-3">
                     <div class="flex items-start justify-between gap-2">
@@ -522,6 +614,7 @@ cat << 'HTML' > /var/www/html/mini/index.html
                     </div>
                     ${adminRow}
                     ${resellerRow}
+                    ${renewRow}
                 </article>`;
             }).join('');
             lucide.createIcons();
