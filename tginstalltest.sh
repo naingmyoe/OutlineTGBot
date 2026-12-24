@@ -386,6 +386,10 @@ let allUsers = [];
 let usageOffsets = {};
 let panelSessions = {};
 let ssconfMap = {};
+const REDEEM_FILE = path.join(__dirname, 'redeem_codes.json');
+let redeemCodes = {};
+const renewingKeys = new Set();
+const renewedAt = new Map();
 let loginAttempts = {};
 
 let isGuardianRunning = false;
@@ -408,6 +412,7 @@ function loadConfig() {
     try { if (fs.existsSync(RESELLER_SESSIONS_FILE)) resellerSessions = JSON.parse(fs.readFileSync(RESELLER_SESSIONS_FILE, 'utf8')); } catch (e) {}
     try { if (fs.existsSync(PANEL_SESSIONS_FILE)) panelSessions = JSON.parse(fs.readFileSync(PANEL_SESSIONS_FILE, 'utf8')); } catch (e) {}
     try { if (fs.existsSync(SSCONF_MAP_FILE)) ssconfMap = JSON.parse(fs.readFileSync(SSCONF_MAP_FILE, 'utf8')); } catch (e) {}
+    try { if (fs.existsSync(REDEEM_FILE)) redeemCodes = JSON.parse(fs.readFileSync(REDEEM_FILE, 'utf8')); } catch (e) {}
 }
 loadConfig();
 
@@ -904,12 +909,14 @@ app.get('/api/mini/keys', requireMiniAuth, async (req, res) => {
                 const isExpiredFlag = expireDate && expireDate < today;
                 const isFull = displayLimit > 5000 && displayUsed >= displayLimit;
                 const token = getOrCreateSsconfToken(srv.url, k.id);
-                let cleanName = name.split('|')[0].replace(/\[ID:\d+\]/g, '').trim();
+                let cleanName = name.split('|')[0].replace(/\[ID:\d+\]/g, '').replace(/🔴\s*(\[BLOCKED\]\s*)?/g, '').trim();
                 if (resold && !req.isAdmin) cleanName = cleanName.replace(`(R-${rUser})`, '').trim();
 
                 list.push({
                     resold,
                     canRename: !req.isAdmin && resold && !isTrial && !isBlocked && !isExpiredFlag,
+                    canRenew: !name.includes('TEST_') && (req.isAdmin || resold || name.includes(idTag)),
+                    canPayRenew: !name.includes('TEST_') && !rUser && name.includes(idTag),
                     token,
                     id: k.id,
                     serverIndex: idx,
@@ -1021,6 +1028,195 @@ app.post('/api/mini/delete-key', requireMiniAuth, async (req, res) => {
     } catch (e) {
         res.status(500).json({ error: e.message || 'Delete failed' });
     }
+});
+
+// --- REDEEM CODES (single use) & SELF RENEW ---
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const codeFails = new Map();
+const yangonToday = () => moment.tz('Asia/Yangon').format('YYYY-MM-DD');
+const normalizeCode = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/(.{4})(?=.)/g, '$1-');
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+const sendError = (res, e) => res.status(e.status || 500).json({ error: e.status ? e.message : 'မအောင်မြင်ပါ။ ခဏနေမှ ပြန်ကြိုးစားပါ' });
+
+function saveRedeemCodes() {
+    fs.writeFileSync(REDEEM_FILE + '.tmp', JSON.stringify(redeemCodes, null, 2), { mode: 0o600 });
+    fs.renameSync(REDEEM_FILE + '.tmp', REDEEM_FILE);
+}
+
+function findCode(userId, input) {
+    let f = codeFails.get(userId);
+    if (!f || Date.now() - f.since > 15 * 60 * 1000) f = { count: 0, since: Date.now() };
+    if (f.count >= 5) throw httpError(429, 'Code အမှားများနေပါသည်။ ၁၅ မိနစ်အကြာမှ ပြန်ကြိုးစားပါ');
+    const code = normalizeCode(input);
+    const c = Object.prototype.hasOwnProperty.call(redeemCodes, code) ? redeemCodes[code] : null;
+    const problem = !c ? 'Code မမှန်ပါ' : c.usedAt ? 'Code ကို အသုံးပြုပြီးပါပြီ' : c.expiresAt < yangonToday() ? 'Code သက်တမ်းကုန်သွားပါပြီ' : '';
+    if (problem) {
+        f.count++;
+        codeFails.set(userId, f);
+        throw httpError(400, problem);
+    }
+    return { code, gb: c.gb, days: c.days };
+}
+
+// Code is marked used BEFORE any await, so two requests can never both use it
+function claimCode(userId, input, purpose) {
+    const found = findCode(userId, input);
+    Object.assign(redeemCodes[found.code], { usedAt: moment.tz('Asia/Yangon').format('YYYY-MM-DD HH:mm'), usedBy: userId, usedFor: purpose });
+    try { saveRedeemCodes(); } catch (e) { releaseCode(found.code); throw e; }
+    return found;
+}
+
+function releaseCode(code) {
+    const c = redeemCodes[code];
+    if (!c) return;
+    delete c.usedAt; delete c.usedBy; delete c.usedFor;
+    try { saveRedeemCodes(); } catch (e) {}
+}
+
+async function getRenewableKey(token, userId, isAdmin) {
+    const mapping = ssconfMap[token];
+    if (!mapping) throw httpError(404, 'Key မတွေ့ပါ');
+    const kRes = await axiosClient.get(`${mapping.serverUrl}/access-keys`);
+    const key = (kRes.data.accessKeys || []).find(k => String(k.id) === String(mapping.keyId));
+    if (!key) throw httpError(404, 'Key မတွေ့ပါ');
+    const name = key.name || '';
+    const own = name.includes(`[ID:${userId}]`);
+    if (!isAdmin && !own && !isResellerKey(name, getResellerOf(userId))) throw httpError(403, 'ဤ Key ကို သက်တမ်းတိုးခွင့် မရှိပါ');
+    if (name.includes('TEST_')) throw httpError(403, 'Trial Key ကို သက်တမ်းတိုး၍ မရပါ');
+    return { key, own, serverUrl: mapping.serverUrl };
+}
+
+// Same rule as admin renew: data is reset to the new GB, days are added to the remaining date
+async function applyRenewal(serverUrl, keyId, gb, days) {
+    const lock = `${serverUrl}|${keyId}`;
+    if (renewingKeys.has(lock)) throw httpError(409, 'ဤ Key ကို သက်တမ်းတိုးနေဆဲ ဖြစ်ပါသည်');
+    renewingKeys.add(lock);
+    try {
+        const [kRes, mRes] = await Promise.all([
+            axiosClient.get(`${serverUrl}/access-keys`),
+            axiosClient.get(`${serverUrl}/metrics/transfer`)
+        ]);
+        const key = (kRes.data.accessKeys || []).find(k => String(k.id) === String(keyId));
+        if (!key) throw httpError(404, 'Key မတွေ့ပါ');
+        const currentRaw = (mRes.data.bytesTransferredByUserId || {})[keyId] || 0;
+        const newDate = calculateExtendedDate(key.name, days);
+        const cleanName = (key.name || '').split('|')[0].replace(/🔴\s*(\[BLOCKED\]\s*)?/g, '').trim();
+        renewedAt.set(lock, Date.now());
+        // data-limit first: if the rename fails, running it again gives the same result
+        await axiosClient.put(`${serverUrl}/access-keys/${keyId}/data-limit`, { limit: { bytes: currentRaw + Math.floor(parseFloat(gb) * 1024 * 1024 * 1024) } });
+        await axiosClient.put(`${serverUrl}/access-keys/${keyId}/name`, { name: `${cleanName} | ${newDate}` });
+        renewedAt.set(lock, Date.now());
+        usageOffsets[keyId] = currentRaw;
+        saveOffsets();
+        if (blockedRegistry[keyId]) { delete blockedRegistry[keyId]; saveBlockedRegistry(); }
+        return { newDate, name: cleanName };
+    } finally {
+        renewingKeys.delete(lock);
+    }
+}
+
+function tellUserAndAdmins(userId, userText, adminText) {
+    if (!bot) return;
+    bot.sendMessage(userId, userText, { parse_mode: 'HTML' }).catch(() => {});
+    String(config.admin_id || '').split(',').map(i => i.trim()).filter(i => i && i !== String(userId))
+        .forEach(id => bot.sendMessage(id, adminText, { parse_mode: 'HTML' }).catch(() => {}));
+}
+
+app.post('/api/mini/redeem-check', requireMiniAuth, (req, res) => {
+    try {
+        const { gb, days } = findCode(req.tgUser.id, req.body.code);
+        res.json({ gb, days });
+    } catch (e) { sendError(res, e); }
+});
+
+app.post('/api/mini/redeem-new', requireMiniAuth, async (req, res) => {
+    const userId = req.tgUser.id;
+    const serverIndex = Number(req.body.serverIndex);
+    const srv = getServers()[serverIndex];
+    if (!srv) return res.status(400).json({ error: 'Server မတွေ့ပါ' });
+    if (!canSellOn(srv, userId)) return res.status(403).json({ error: SALES_CLOSED_MSG });
+    let used;
+    try {
+        used = claimCode(userId, req.body.code, `New key (${srv.name || 'Server'})`);
+        const expireDate = moment.tz('Asia/Yangon').add(used.days, 'days').format('YYYY-MM-DD');
+        const person = [req.tgUser.first_name, req.tgUser.last_name].filter(Boolean).join(' ').replace(/[|\[\]]|🔴|TEST_/g, '').trim() || 'User';
+        const name = `${person}${req.tgUser.username ? ' @' + req.tgUser.username : ''} [ID:${userId}] | ${expireDate}`;
+        await createKeyOnServer(serverIndex, name, Math.floor(used.gb * 1024 * 1024 * 1024));
+        const info = `📦 ${used.gb} GB\n📅 Expire: ${expireDate}\n🖥️ ${escapeHtml(srv.name || 'Server')}`;
+        tellUserAndAdmins(userId, `🎉 <b>Key အသစ် ရပါပြီ</b>\n${info}\n\nMini App ထဲတွင် Key ကို Copy ယူပါ`, `🎟️ <b>CODE REDEEMED (New Key)</b>\n👤 ${escapeHtml(person)}\n${info}\n🔑 <code>${used.code}</code>`);
+        res.json({ success: true, expireDate });
+    } catch (e) {
+        if (used) releaseCode(used.code);
+        sendError(res, e);
+    }
+});
+
+app.post('/api/mini/renew-code', requireMiniAuth, async (req, res) => {
+    const userId = req.tgUser.id;
+    let used;
+    try {
+        const { key, serverUrl } = await getRenewableKey(req.body.token, userId, req.isAdmin);
+        used = claimCode(userId, req.body.code, `Renew key #${key.id}`);
+        const r = await applyRenewal(serverUrl, key.id, used.gb, used.days);
+        const info = `👤 ${escapeHtml(r.name)}\n📅 New Expire: ${r.newDate}\n📦 Data: ${used.gb} GB`;
+        tellUserAndAdmins(userId, `✅ <b>သက်တမ်းတိုးပြီးပါပြီ</b>\n${info}`, `🎟️ <b>CODE REDEEMED (Renew)</b>\n${info}\n🔑 <code>${used.code}</code>`);
+        res.json({ success: true, expireDate: r.newDate });
+    } catch (e) {
+        if (used) releaseCode(used.code);
+        sendError(res, e);
+    }
+});
+
+app.post('/api/mini/renew-pay', requireMiniAuth, async (req, res) => {
+    loadConfig();
+    const chatId = req.tgUser.id;
+    const p = (config.plans || [])[Number(req.body.planIndex)];
+    if (!bot || !p) return res.status(400).json({ error: 'Package မတွေ့ပါ' });
+    try {
+        const { key, own, serverUrl } = await getRenewableKey(req.body.token, chatId, req.isAdmin);
+        if (!own || getResellerOf(chatId)) throw httpError(403, 'ကိုယ်ပိုင် Key အတွက်သာ ရပါသည်');
+        const keyName = (key.name || '').split('|')[0].replace(/🔴\s*(\[BLOCKED\]\s*)?|\[ID:\d+\]/g, '').trim();
+        const payTxt = (config.payments || []).map(x => `▪️ ${escapeHtml(x.name)}: <code>${escapeHtml(x.num)}</code> (${escapeHtml(x.owner)})`).join('\n');
+        await bot.sendMessage(chatId, `🔄 <b>သက်တမ်းတိုး:</b> ${escapeHtml(keyName)}\n✅ <b>Plan:</b> ${p.days} Days (${p.gb}GB)\n💰 <b>Price:</b> ${p.price} Ks\n\n💸 <b>Payments:</b>\n${payTxt}\n\n⚠️ ငွေလွှဲပြီးပါက ပြေစာ (Screenshot) ပို့ပေးပါ။`, { parse_mode: 'HTML' });
+        const server = getServers().find(x => x.url === serverUrl);
+        userStates[chatId] = {
+            status: 'WAITING_SLIP', plan: p, type: 'RENEW', name: keyName, username: req.tgUser.username,
+            renewKeyId: key.id, renewServerUrl: serverUrl, targetServerName: (server && server.name) || 'Server'
+        };
+        saveUserStates();
+        res.json({ success: true });
+    } catch (e) { sendError(res, e); }
+});
+
+app.get('/api/redeem-codes', requirePanelAuth, (req, res) => {
+    loadConfig();
+    const today = yangonToday();
+    res.json(Object.entries(redeemCodes).map(([code, c]) => ({ code, ...c, status: c.usedAt ? 'used' : c.expiresAt < today ? 'expired' : 'unused' })).reverse());
+});
+
+app.post('/api/redeem-codes', requirePanelAuth, (req, res) => {
+    loadConfig();
+    const gb = Number(req.body.gb), days = Number(req.body.days), count = Number(req.body.count || 1);
+    const expiresAt = String(req.body.expiresAt || '');
+    if (!(gb > 0 && gb <= 100000) || !Number.isInteger(days) || days < 1 || days > 3650) return res.status(400).json({ error: 'GB နှင့် ရက်ကို မှန်အောင်ထည့်ပါ' });
+    if (!moment(expiresAt, 'YYYY-MM-DD', true).isValid() || expiresAt < yangonToday()) return res.status(400).json({ error: 'Code သက်တမ်းကုန်ရက် မှားနေပါသည်' });
+    if (!Number.isInteger(count) || count < 1 || count > 100) return res.status(400).json({ error: 'အရေအတွက် 1 မှ 100 အထိ' });
+    const created = [];
+    while (created.length < count) {
+        const code = normalizeCode(Array.from({ length: 12 }, () => CODE_CHARS[crypto.randomInt(CODE_CHARS.length)]).join(''));
+        if (redeemCodes[code]) continue;
+        redeemCodes[code] = { gb, days, expiresAt, createdAt: yangonToday() };
+        created.push(code);
+    }
+    try { saveRedeemCodes(); } catch (e) { return res.status(500).json({ error: 'Code သိမ်းမရပါ' }); }
+    res.json({ success: true, codes: created });
+});
+
+app.post('/api/redeem-codes/delete', requirePanelAuth, (req, res) => {
+    loadConfig();
+    delete redeemCodes[String(req.body.code || '')];
+    try { saveRedeemCodes(); } catch (e) { return res.status(500).json({ error: 'ဖျက်မရပါ' }); }
+    res.json({ success: true });
 });
 
 // --- PANEL AUTHENTICATION (CROSS-BROWSER VPS SYNCED) ---
@@ -1392,7 +1588,8 @@ function buildBackup() {
             usage_offsets: usageOffsets,
             key_activity: keyActivity,
             sub_secret: SUB_SECRET,
-            ssconf_map: ssconfMap
+            ssconf_map: ssconfMap,
+            redeem_codes: redeemCodes
         }
     };
     return {
@@ -1486,6 +1683,13 @@ function applyBackup(parsed) {
     add(isPlainObject(files.usage_offsets), OFFSET_FILE, files.usage_offsets);
     add(isPlainObject(files.key_activity), ACTIVITY_FILE, files.key_activity);
     add(isPlainObject(files.ssconf_map), SSCONF_MAP_FILE, files.ssconf_map);
+
+    // Restore လုပ်လျှင်လည်း သုံးပြီးသား code များ ပြန်သုံးမရစေရ
+    if (isPlainObject(files.redeem_codes)) {
+        const merged = { ...files.redeem_codes };
+        for (const [code, c] of Object.entries(redeemCodes)) if (c.usedAt) merged[code] = c;
+        writes.push([REDEEM_FILE, merged]);
+    }
 
     const sigBefore = botStartSignature(config);
     // မအောင်မြင်ရင် ပြန်ထားနိုင်ရန် ယခင်အခြေအနေကို memory ထဲမှာ သိမ်းထားပါ
@@ -3031,6 +3235,19 @@ async function startBot() {
                                 bot.sendMessage(aid, `🔔 <b>ORDER APPROVED</b>\n\n👤 Customer: ${escapeHtml(name)}\n📦 Plan: ${plan.days}D / ${plan.gb}GB\n👮‍♂️ Action: <b>${escapeHtml(adminName)}</b>`, { parse_mode: 'HTML' }).catch(() => {});
                             }
                         });
+                        if (orderSnapshot.type === 'RENEW') {
+                            try {
+                                const r = await applyRenewal(orderSnapshot.renewServerUrl, orderSnapshot.renewKeyId, plan.gb, plan.days);
+                                bot.sendMessage(buyerId, `✅ <b>သက်တမ်းတိုးပြီးပါပြီ</b>\n\n👤 ${escapeHtml(r.name)}\n📅 New Expire: ${r.newDate}\n📦 Data: ${plan.gb} GB`, { parse_mode: 'HTML' });
+                            } catch (e) {
+                                userStates[buyerId] = orderSnapshot;
+                                saveUserStates();
+                                bot.sendMessage(chatId, "❌ Renew မအောင်မြင်ပါ။ Server ကိုစစ်ပြီး Approve ပြန်နှိပ်ပါ (Server ပြောင်းထားပါက Reject လုပ်ပြီး ပြန်မှာခိုင်းပါ)");
+                            } finally {
+                                processingApprovals.delete(buyerId);
+                            }
+                            return;
+                        }
                         try {
                             const expireDate = getMyanmarDate(plan.days);
                             const limit = Math.floor(parseFloat(plan.gb) * 1024 * 1024 * 1024);
@@ -3222,6 +3439,7 @@ async function startBot() {
             if (isGuardianRunning || !bot) return;
             isGuardianRunning = true;
             try {
+                const runStart = Date.now();
                 const keys = await getAllKeysFromAllServers();
                 const now = Date.now();
                 const today = moment().tz("Asia/Yangon").startOf('day');
@@ -3229,6 +3447,7 @@ async function startBot() {
                 for (const key of keys) {
                     try {
                         const serverUrl = key._serverUrl;
+                        if ((renewedAt.get(`${serverUrl}|${key.id}`) || 0) > runStart - 5000) continue;
                         let mRes;
                         try { mRes = await axiosClient.get(`${serverUrl}/metrics/transfer`); }
                         catch (err) { continue; }
