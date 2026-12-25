@@ -733,7 +733,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 <div id="topup-container" class="hidden">
                     <label for="topup-mode" class="bg-indigo-50/80 p-3.5 rounded-xl border border-indigo-100 flex items-center cursor-pointer">
                         <input type="checkbox" id="topup-mode" class="w-5 h-5 text-indigo-600 rounded focus:ring-indigo-500 border-gray-300">
-                        <span class="ml-3 block text-sm font-bold text-indigo-900">Reset Usage & Top Up (VPS Sync)</span>
+                        <span class="ml-3 block text-sm font-bold text-indigo-900">Restart & Top Up (Used 0 B၊ Limit = အပေါ်က GB)</span>
                     </label>
                     <p class="text-[11px] text-slate-500 mt-1.5 ml-1">* GB မပေါင်းဘဲ ရက်သီးသန့်ပဲ တိုးလိုပါက အမှန်ခြစ် မခြစ်ဘဲ Expiry Date ကိုသာ ပြောင်းပြီး Save နှိပ်ပါ</p>
                 </div>
@@ -783,6 +783,10 @@ cat << 'EOF' > /var/www/html/admin/index.html
         let globalAllKeys = []; 
         let globalUsageMap = {};
         let globalOffsets = {};
+        function offsetOf(url, id) {
+            const v = globalOffsets[`${String(url).replace(/\/$/, '')}|${id}`];
+            return (v !== undefined ? v : globalOffsets[id]) || 0;
+        }
         let refreshInterval;
         let payments = [], plans = [], resellerPlans = [], resellers = [], domainMap = [];
         let resellerBase = [];
@@ -1196,7 +1200,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
             filteredKeys.forEach(k => {
                 const compositeId = `${k._serverUrl}::${k.id}`;
                 const rawUsage = globalUsageMap[compositeId] || 0; 
-                let offset = globalOffsets[k.id] || 0;
+                let offset = offsetOf(k._serverUrl, k.id);
                 if(rawUsage < offset) offset = 0;
                 totalBytes += Math.max(0, rawUsage - offset);
             });
@@ -1283,7 +1287,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 const rawLimit = key.dataLimit ? key.dataLimit.bytes : 0; 
                 const rawUsage = usageMap[compositeId] || 0;
                 
-                let offset = globalOffsets[key.id] || 0;
+                let offset = offsetOf(serverUrl, key.id);
                 if(rawUsage < offset) offset = 0;
                 
                 const displayUsed = Math.max(0, rawUsage - offset);
@@ -1918,19 +1922,25 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 if(!targetId) { 
                     const data = await callOutlineProxy(targetUrl, '/access-keys', 'POST');
                     targetId = data.id; 
-                    await fetch(`${nodeApi}/set-offset`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ keyId: targetId, offset: 0 }) });
+                    await fetch(`${nodeApi}/set-offset`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ keyId: targetId, serverUrl: targetUrl, offset: 0 }) });
                 } 
+                if (id && isTopUp) {
+                    // Restart & Top Up: used = 0 B, limit = ထည့်လိုက်သော GB
+                    if (!(inputVal > 0)) throw new Error('GB ထည့်ပါ');
+                    const gb = unit === 'GB' ? inputVal : inputVal / 1024;
+                    const r = await fetch(`${nodeApi}/renew-key`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ serverUrl: targetUrl, keyId: id, gb, name }) });
+                    const out = await r.json().catch(() => ({}));
+                    if (!r.ok) throw new Error(out.error || 'Restart & Top Up မအောင်မြင်ပါ');
+                    closeModal(); refreshData();
+                    showToast("Saved", "Restart & Top Up ပြီးပါပြီ");
+                    return;
+                }
                 await callOutlineProxy(targetUrl, `/access-keys/${targetId}/name`, 'PUT', { name: name });
                 if(inputVal > 0) { 
                     let newQuota = (unit === 'GB') ? Math.floor(inputVal * 1024 * 1024 * 1024) : Math.floor(inputVal * 1024 * 1024); 
                     let finalLimit = newQuota; 
-                    if (targetId && isTopUp) { 
-                        const mData = await callOutlineProxy(targetUrl, '/metrics/transfer', 'GET');
-                        const currentRaw = (mData.bytesTransferredByUserId && mData.bytesTransferredByUserId[targetId]) || 0;
-                        await fetch(`${nodeApi}/set-offset`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ keyId: targetId, offset: currentRaw }) });
-                        finalLimit = currentRaw + newQuota; 
-                    } else if (targetId) { 
-                        const offset = globalOffsets[targetId] || 0;
+                    if (targetId) { 
+                        const offset = offsetOf(targetUrl, targetId);
                         finalLimit = offset + newQuota; 
                     } 
                     await callOutlineProxy(targetUrl, `/access-keys/${targetId}/data-limit`, 'PUT', { limit: { bytes: finalLimit } });
@@ -1939,7 +1949,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 } 
                 closeModal(); refreshData();
                 showToast("Saved", "Key updated successfully"); 
-            } catch(e) { showToast("Error", "Failed to save key", 'error'); }
+            } catch(e) { showToast("Error", e.message || "Failed to save key", 'error'); }
             finally { btn.innerHTML = 'Save Key'; btn.disabled = false; } 
         });
 
