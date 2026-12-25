@@ -741,11 +741,17 @@ function clearFailedLogin(ip) {
     delete loginAttempts[ip];
 }
 
-function getDisplayData(keyId, rawUsage, rawLimit) {
-    let offset = usageOffsets[keyId] || 0;
+// Key ID သည် server တိုင်းတွင် ထပ်နေနိုင်သဖြင့် offset ကို server + id ဖြင့် သိမ်းသည် (id သီးသန့်က အဟောင်း data)
+const offsetKey = (serverUrl, keyId) => `${String(serverUrl).replace(/\/$/, '')}|${keyId}`;
+function getOffset(serverUrl, keyId) {
+    const v = usageOffsets[offsetKey(serverUrl, keyId)];
+    return (v !== undefined ? v : usageOffsets[keyId]) || 0;
+}
+function getDisplayData(serverUrl, keyId, rawUsage, rawLimit) {
+    let offset = getOffset(serverUrl, keyId);
     if (rawUsage < offset) {
         offset = 0;
-        usageOffsets[keyId] = 0;
+        usageOffsets[offsetKey(serverUrl, keyId)] = 0;
         saveOffsets();
     }
     const displayUsed = Math.max(0, rawUsage - offset);
@@ -843,7 +849,7 @@ async function sendHiddifySubResponse(res, serverUrl, key) {
         const mRes = await axiosClient.get(`${serverUrl}/metrics/transfer`);
         const rawUsage = (mRes.data.bytesTransferredByUserId || {})[key.id] || 0;
         const rawLimit = key.dataLimit ? key.dataLimit.bytes : 0;
-        const { displayUsed, displayLimit } = getDisplayData(key.id, rawUsage, rawLimit);
+        const { displayUsed, displayLimit } = getDisplayData(serverUrl, key.id, rawUsage, rawLimit);
 
         let expireTimestamp = 0;
         let cleanName = key.name || "VPN User";
@@ -912,7 +918,9 @@ app.get('/sub/:srvIdx/:keyId', async (req, res) => {
 
     try {
         const kRes = await axiosClient.get(`${srv.url}/access-keys`);
-        let key = (kRes.data.accessKeys || []).find(k => makeSubToken(srv.url, k.id) === subToken);
+        const moved = ssconfMap[subToken];
+        let key = (kRes.data.accessKeys || []).find(k => moved && String(moved.serverUrl).replace(/\/$/, '') === String(srv.url).replace(/\/$/, '')
+            ? String(k.id) === String(moved.keyId) : makeSubToken(srv.url, k.id) === subToken);
         if (!key && config.sub_legacy_numeric === true && /^\d+$/.test(subToken)) {
             key = (kRes.data.accessKeys || []).find(k => String(k.id) === subToken);
         }
@@ -946,7 +954,7 @@ async function switchKeyServer(token, targetServerIndex) {
 
     const rawUsage = (mRes.data.bytesTransferredByUserId || {})[oldKey.id] || 0;
     const rawLimit = oldKey.dataLimit ? oldKey.dataLimit.bytes : 0;
-    const { displayUsed, displayLimit } = getDisplayData(oldKey.id, rawUsage, rawLimit);
+    const { displayUsed, displayLimit } = getDisplayData(oldServerUrl, oldKey.id, rawUsage, rawLimit);
 
     const remainingBytes = displayLimit > 0 ? Math.max(1024, displayLimit - displayUsed) : 0;
     const newKey = await createKeyOnServer(targetServerIndex, oldKey.name, remainingBytes);
@@ -1017,7 +1025,7 @@ function requireMiniAuth(req, res, next) {
 }
 
 app.get('/api/mini/me', requireMiniAuth, (req, res) => {
-    res.json({ id: req.tgUser.id, name: req.tgUser.first_name || '', isAdmin: req.isAdmin, reseller: getResellerOf(req.tgUser.id) });
+    res.json({ id: req.tgUser.id, name: req.tgUser.first_name || '', isAdmin: req.isAdmin, reseller: getResellerOf(req.tgUser.id), balance: (resellers.find(r => r.username === getResellerOf(req.tgUser.id)) || {}).balance });
 });
 
 // Mini App presentation settings: safe, non-secret values only
@@ -1104,7 +1112,7 @@ app.get('/api/mini/keys', requireMiniAuth, async (req, res) => {
 
                 const rawUsage = (mRes.data.bytesTransferredByUserId || {})[k.id] || 0;
                 const rawLimit = k.dataLimit ? k.dataLimit.bytes : 0;
-                const { displayUsed, displayLimit } = getDisplayData(k.id, rawUsage, rawLimit);
+                const { displayUsed, displayLimit } = getDisplayData(srv.url, k.id, rawUsage, rawLimit);
                 const remaining = displayLimit > 0 ? Math.max(0, displayLimit - displayUsed) : 0;
                 const isTrial = name.startsWith('TEST_');
                 let expireDate = '';
@@ -1205,20 +1213,24 @@ app.post('/api/mini/rename-key', requireMiniAuth, async (req, res) => {
 
 app.post('/api/mini/edit-key', requireMiniAuth, async (req, res) => {
     if (!req.isAdmin) return res.status(403).json({ error: 'Admin only' });
-    const { token, name, limitGB, expireDate } = req.body;
+    const { token, name, limitGB, expireDate, restartTopup } = req.body;
     const mapping = ssconfMap[token];
     if (!mapping) return res.status(404).json({ error: 'Key not found' });
     try {
         const finalName = expireDate ? `${String(name).trim()} | ${expireDate}` : String(name).trim();
+        if (restartTopup === true) {
+            await applyRenewal(mapping.serverUrl, mapping.keyId, Number(limitGB), 0, finalName);
+            return res.json({ success: true });
+        }
         await axiosClient.put(`${mapping.serverUrl}/access-keys/${mapping.keyId}/name`, { name: finalName });
         if (limitGB !== undefined && limitGB !== '' && Number(limitGB) > 0) {
-            const offset = usageOffsets[mapping.keyId] || 0;
+            const offset = getOffset(mapping.serverUrl, mapping.keyId);
             const limitBytes = offset + Math.floor(Number(limitGB) * 1024 * 1024 * 1024);
             await axiosClient.put(`${mapping.serverUrl}/access-keys/${mapping.keyId}/data-limit`, { limit: { bytes: limitBytes } });
         }
         res.json({ success: true });
     } catch (e) {
-        res.status(500).json({ error: e.message || 'Edit failed' });
+        res.status(e.status || 500).json({ error: e.message || 'Edit failed' });
     }
 });
 
@@ -1293,34 +1305,125 @@ async function getRenewableKey(token, userId, isAdmin) {
     return { key, own, serverUrl: mapping.serverUrl };
 }
 
-// Same rule as admin renew: data is reset to the new GB, days are added to the remaining date
-async function applyRenewal(serverUrl, keyId, gb, days) {
-    const lock = `${serverUrl}|${keyId}`;
+// ============ RESTART & TOPUP ============
+// Outline ၏ used data ကို reset လုပ်၍မရသဖြင့် password / port / method တူသော key အသစ်ဖြင့် အစားထိုးသည်
+// (User ၏ Key လင့်ခ် မပြောင်းပါ၊ used = 0 B၊ limit = ထည့်လိုက်သော GB)
+async function restartKey(serverUrl, keyId, gb, name) {
+    const base = String(serverUrl).replace(/\/$/, '');
+    const bytes = Math.floor(Number(gb) * 1024 * 1024 * 1024);
+    if (!(bytes > 0)) throw httpError(400, 'GB ကို မှန်အောင်ထည့်ပါ');
+    const list = async () => (await axiosClient.get(`${base}/access-keys`)).data.accessKeys || [];
+    const old = (await list()).find(k => String(k.id) === String(keyId));
+    if (!old) throw httpError(404, 'Key မတွေ့ပါ');
+    const finalName = String(name === undefined ? old.name || '' : name).replace(/[<>"'`\\]/g, '');
+
+    // Server က password သတ်မှတ်ခွင့် ပေးမပေး အရင်စမ်းသည် (မပေးလျှင် key ဟောင်းကို မထိပါ)
+    const probePass = crypto.randomBytes(16).toString('hex');
+    const probe = (await axiosClient.post(`${base}/access-keys`, { password: probePass })).data;
+    await axiosClient.delete(`${base}/access-keys/${probe.id}`);
+    if (probe.password !== probePass) throw httpError(400, 'Outline Server ဗားရှင်း ဟောင်းနေပါသည်။ v1.8 အထက်သို့ update လုပ်ပါ');
+
+    const body = { name: finalName, password: old.password, port: old.port, method: old.method, limit: { bytes } };
+    await axiosClient.delete(`${base}/access-keys/${keyId}`);
+    let fresh = null, lastError = null;
+    for (let i = 0; i < 3 && !fresh; i++) {
+        try { fresh = (await axiosClient.post(`${base}/access-keys`, body)).data; }
+        catch (e) {
+            lastError = e;
+            await new Promise(r => setTimeout(r, 1500));
+            try { fresh = (await list()).find(k => k.password === old.password && k.port === old.port) || null; } catch (x) {}
+        }
+    }
+    if (!fresh) {
+        try { fs.appendFileSync(path.join(__dirname, 'failed_renewals.json'), JSON.stringify({ at: new Date().toISOString(), serverUrl: base, oldId: keyId, ...body }) + '\n', { mode: 0o600 }); } catch (e) {}
+        console.error('[RENEW] Key re-create failed, saved to failed_renewals.json:', lastError && lastError.message);
+        throw httpError(500, 'Key ပြန်ဖန်တီးမရပါ။ Admin ကို ဆက်သွယ်ပါ (failed_renewals.json)');
+    }
+
+    // Key ID အသစ်ကို link / session အားလုံးတွင် လိုက်ပြောင်းသည်
+    for (const val of Object.values(ssconfMap)) {
+        if (val && String(val.serverUrl).replace(/\/$/, '') === base && String(val.keyId) === String(keyId)) val.keyId = String(fresh.id);
+    }
+    saveSsconfMap();
+    usageOffsets[offsetKey(base, fresh.id)] = 0;
+    delete usageOffsets[offsetKey(base, keyId)];
+    saveOffsets();
+    delete blockedRegistry[offsetKey(base, keyId)];
+    delete blockedRegistry[keyId];
+    saveBlockedRegistry();
+    for (const st of Object.values(userStates)) {
+        if (st && st.renewServerUrl && String(st.renewServerUrl).replace(/\/$/, '') === base && String(st.renewKeyId) === String(keyId)) st.renewKeyId = fresh.id;
+    }
+    saveUserStates();
+    return fresh;
+}
+
+// ရက်ကို လက်ကျန်ရက်ပေါ် ထပ်ပေါင်း၊ Data ကို အသစ်ပြန်စသည်။ name ပေးလျှင် ထိုအမည်/ရက်ကို တိုက်ရိုက်သုံးသည်
+async function applyRenewal(serverUrl, keyId, gb, days, name) {
+    const lock = `${String(serverUrl).replace(/\/$/, '')}|${keyId}`;
     if (renewingKeys.has(lock)) throw httpError(409, 'ဤ Key ကို သက်တမ်းတိုးနေဆဲ ဖြစ်ပါသည်');
     renewingKeys.add(lock);
     try {
-        const [kRes, mRes] = await Promise.all([
-            axiosClient.get(`${serverUrl}/access-keys`),
-            axiosClient.get(`${serverUrl}/metrics/transfer`)
-        ]);
+        const kRes = await axiosClient.get(`${serverUrl}/access-keys`);
         const key = (kRes.data.accessKeys || []).find(k => String(k.id) === String(keyId));
         if (!key) throw httpError(404, 'Key မတွေ့ပါ');
-        const currentRaw = (mRes.data.bytesTransferredByUserId || {})[keyId] || 0;
-        const newDate = calculateExtendedDate(key.name, days);
-        const cleanName = (key.name || '').split('|')[0].replace(/🔴\s*(\[BLOCKED\]\s*)?/g, '').trim();
-        renewedAt.set(lock, Date.now());
-        // data-limit first: if the rename fails, running it again gives the same result
-        await axiosClient.put(`${serverUrl}/access-keys/${keyId}/data-limit`, { limit: { bytes: currentRaw + Math.floor(parseFloat(gb) * 1024 * 1024 * 1024) } });
-        await axiosClient.put(`${serverUrl}/access-keys/${keyId}/name`, { name: `${cleanName} | ${newDate}` });
-        renewedAt.set(lock, Date.now());
-        usageOffsets[keyId] = currentRaw;
-        saveOffsets();
-        if (blockedRegistry[keyId]) { delete blockedRegistry[keyId]; saveBlockedRegistry(); }
-        return { newDate, name: cleanName };
+        const newDate = name === undefined ? calculateExtendedDate(key.name, days) : (String(name).includes('|') ? String(name).split('|').pop().trim() : '');
+        if (name !== undefined && newDate && newDate < yangonToday()) throw httpError(400, 'ကုန်ဆုံးရက်က ကျော်နေပါသည်။ ရက်အသစ် ရွေးပါ');
+        const cleanName = String(name === undefined ? key.name || '' : name).split('|')[0].replace(/🔴\s*(\[BLOCKED\]\s*)?/g, '').trim();
+        const fresh = await restartKey(serverUrl, keyId, gb, name === undefined ? `${cleanName} | ${newDate}` : String(name).replace(/🔴\s*(\[BLOCKED\]\s*)?/g, '').trim());
+        return { newDate, name: cleanName, keyId: fresh.id };
     } finally {
         renewingKeys.delete(lock);
     }
 }
+
+// Reseller: balance ကို အရင်နှုတ်ပြီး မအောင်မြင်လျှင် ပြန်ထည့်ပေးသည်
+async function resellerRenew(rUser, serverUrl, keyId, plan) {
+    const price = parseInt(plan && plan.price, 10);
+    if (!plan || !Number.isFinite(price)) throw httpError(400, 'Package မတွေ့ပါ');
+    const kRes = await axiosClient.get(`${serverUrl}/access-keys`);
+    const key = (kRes.data.accessKeys || []).find(k => String(k.id) === String(keyId));
+    if (!key) throw httpError(404, 'Key မတွေ့ပါ');
+    if (!isResellerKey(key.name, rUser) || String(key.name).includes('TEST_')) throw httpError(403, 'ဤ Key ကို သက်တမ်းတိုးခွင့် မရှိပါ');
+    const r = resellers.find(x => x.username === rUser); // await ပြီးမှ ယူရသည်
+    if (!r) throw httpError(403, 'Reseller မတွေ့ပါ');
+    if (parseInt(r.balance, 10) < price) throw httpError(400, 'Balance မလုံလောက်ပါ');
+    r.balance = parseInt(r.balance, 10) - price;
+    saveResellers();
+    try {
+        const out = await applyRenewal(serverUrl, keyId, plan.gb, plan.days);
+        return { ...out, balance: r.balance };
+    } catch (e) {
+        const cur = resellers.find(x => x.username === rUser);
+        if (cur) { cur.balance = parseInt(cur.balance, 10) + price; saveResellers(); }
+        throw e;
+    }
+}
+
+// Mini Web: Reseller က Package ရွေးပြီး Balance ဖြင့် သက်တမ်းတိုးသည် (Restart & Topup)
+app.post('/api/mini/reseller-renew', requireMiniAuth, async (req, res) => {
+    try {
+        const rUser = getResellerOf(req.tgUser.id);
+        if (!rUser) throw httpError(403, 'Reseller Login ဝင်ပါ');
+        const mapping = ssconfMap[req.body.token];
+        if (!mapping) throw httpError(404, 'Key မတွေ့ပါ');
+        const plans = (config.reseller_plans && config.reseller_plans.length) ? config.reseller_plans : config.plans;
+        const out = await resellerRenew(rUser, mapping.serverUrl, mapping.keyId, (plans || [])[Number(req.body.planIndex)]);
+        res.json({ success: true, expireDate: out.newDate, balance: out.balance });
+    } catch (e) { sendError(res, e); }
+});
+
+// Web Panel: Restart & Top Up
+app.post('/api/renew-key', requirePanelAuth, async (req, res) => {
+    loadConfig();
+    try {
+        const { serverUrl, keyId, gb, name } = req.body;
+        const srv = getServers().find(x => String(x.url).replace(/\/$/, '') === String(serverUrl || '').replace(/\/$/, ''));
+        if (!srv) throw httpError(403, 'Server URL is not registered in panel config.');
+        const out = await applyRenewal(srv.url, keyId, gb, 0, String(name || ''));
+        res.json({ success: true, keyId: out.keyId });
+    } catch (e) { sendError(res, e); }
+});
 
 function tellUserAndAdmins(userId, userText, adminText) {
     if (!bot) return;
@@ -1622,9 +1725,9 @@ app.get('/api/offsets', requirePanelAuth, (req, res) => {
 });
 
 app.post('/api/set-offset', requirePanelAuth, (req, res) => {
-    const { keyId, offset } = req.body;
+    const { keyId, offset, serverUrl } = req.body;
     if (keyId) {
-        usageOffsets[keyId] = parseInt(offset, 10) || 0;
+        usageOffsets[serverUrl ? offsetKey(serverUrl, keyId) : keyId] = parseInt(offset, 10) || 0;
         saveOffsets();
         res.json({ success: true });
     } else {
@@ -2148,7 +2251,7 @@ async function createKeyOnServer(serverIndex, name, limitBytes) {
     const res = await axiosClient.post(`${targetServer.url}/access-keys`);
     await axiosClient.put(`${targetServer.url}/access-keys/${res.data.id}/name`, { name: name });
     await axiosClient.put(`${targetServer.url}/access-keys/${res.data.id}/data-limit`, { limit: { bytes: safeLimitBytes } });
-    usageOffsets[res.data.id] = 0;
+    usageOffsets[offsetKey(targetServer.url, res.data.id)] = 0;
     saveOffsets();
     return { ...res.data, _serverUrl: targetServer.url, _serverName: targetServer.name };
 }
@@ -2801,11 +2904,11 @@ async function startBot() {
                     if (!results || results.length === 0) return bot.sendMessage(chatId, botText('account_not_found'));
 
                     for (const res of results) {
-                        const { key, metrics, serverName } = res;
+                        const { key, metrics, serverName, serverUrl } = res;
                         const rawUsage = metrics.bytesTransferredByUserId[key.id] || 0;
                         const rawLimit = key.dataLimit ? key.dataLimit.bytes : 0;
 
-                        const { displayUsed, displayLimit } = getDisplayData(key.id, rawUsage, rawLimit);
+                        const { displayUsed, displayLimit } = getDisplayData(serverUrl, key.id, rawUsage, rawLimit);
                         const remaining = displayLimit > 0 ? displayLimit - displayUsed : 0;
 
                         let cleanName = cleanDisplayName(key.name);
@@ -3489,13 +3592,13 @@ async function startBot() {
                                         if (key) result = { key, metrics: mRes.data, serverUrl: srv.url, serverName: srv.name };
                                     } catch (e) {}
                                 }
-                            } else { result = await findKeyInAllServers(kid); }
+                            } else { return bot.sendMessage(chatId, "⚠️ ခလုတ်ဟောင်းဖြစ်နေပါသည်။ User ကို ပြန်ရွေးပါ။"); }
 
                             if (!result) return bot.sendMessage(chatId, "Key not found or Server Error");
                             const { key, metrics, serverName, serverUrl } = result;
                             const rawUsage = metrics.bytesTransferredByUserId[key.id] || 0;
                             const rawLimit = key.dataLimit ? key.dataLimit.bytes : 0;
-                            const { displayUsed, displayLimit } = getDisplayData(key.id, rawUsage, rawLimit);
+                            const { displayUsed, displayLimit } = getDisplayData(serverUrl, key.id, rawUsage, rawLimit);
                             const remaining = displayLimit > 0 ? displayLimit - displayUsed : 0;
 
                             let cleanName = key.name; let expireDate = "N/A";
@@ -3510,59 +3613,43 @@ async function startBot() {
 
                             const subUrl = getHiddifySubUrl(serverUrl, key.id);
                             const msg = `👮 User Management\n---------------------\n👤 Name: ${cleanName}\n🖥️ Server: ${serverName}\n📡 Status: ${statusIcon} ${statusText}\n⏳ Remaining: ${getDaysRemaining(expireDate)}\n⬇️ Used: ${formatBytes(displayUsed)}\n🎁 Free: ${displayLimit ? formatBytes(remaining) : 'Unl'}\n📅 Expire: ${expireDate}\n\n${bar} ${percent.toFixed(1)}%\n${subUrl ? `\n🟣 Hiddify Link:\n${subUrl}` : ''}`;
-                            bot.sendMessage(chatId, msg, { reply_markup: { inline_keyboard: [[{ text: "⏳ RENEW / EXTEND", callback_data: `adm_ext_${key.id}` }], [{ text: "🗑️ DELETE", callback_data: `del_${key.id}` }]] } });
+                            bot.sendMessage(chatId, msg, { reply_markup: { inline_keyboard: [[{ text: "⏳ RENEW / EXTEND", callback_data: `adm_ext_${getServers().findIndex(x => x.url === serverUrl)}_${key.id}` }], [{ text: "🗑️ DELETE", callback_data: `del_${getServers().findIndex(x => x.url === serverUrl)}_${key.id}` }]] } });
                         } catch (e) {}
                         return;
                     }
 
                     if (data.startsWith('adm_ext_')) {
                         ack();
-                        const kid = data.split('_')[2];
+                        const [, , srvIdx, kid] = data.split('_');
+                        if (kid === undefined) return bot.sendMessage(chatId, "⚠️ ခလုတ်ဟောင်းဖြစ်နေပါသည်။ User ကို ပြန်ရွေးပါ။");
                         if (!config.plans || config.plans.length === 0) return bot.sendMessage(chatId, "❌ No public plans configured.");
-                        const keyboard = config.plans.map((p, i) => [{ text: `+${p.days} Days (${p.gb}GB)`, callback_data: `adm_renew_${kid}_${i}` }]);
-                        bot.sendMessage(chatId, "👮‍♂️ <b>Admin Renew: Select Plan</b>", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
+                        const keyboard = config.plans.map((p, i) => [{ text: `+${p.days} Days (${p.gb}GB)`, callback_data: `adm_renew_${srvIdx}_${kid}_${i}` }]);
+                        bot.sendMessage(chatId, "👮‍♂️ <b>Restart &amp; Topup: Select Plan</b>", { parse_mode: 'HTML', reply_markup: { inline_keyboard: keyboard } });
                         return;
                     }
                     if (data.startsWith('adm_renew_')) {
                         ack();
-                        const parts = data.split('_'); const keyId = parts[2]; const planIdx = parseInt(parts[3], 10); const p = config.plans[planIdx];
+                        const [, , srvIdx, keyId, planIdx] = data.split('_');
+                        const srv = getServers()[Number(srvIdx)];
+                        const p = (config.plans || [])[Number(planIdx)];
+                        if (planIdx === undefined || !srv || !p) return bot.sendMessage(chatId, "⚠️ ခလုတ်ဟောင်းဖြစ်နေပါသည်။ User ကို ပြန်ရွေးပါ။");
+                        bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
                         try {
-                            const result = await findKeyInAllServers(keyId);
-                            if (!result) return bot.sendMessage(chatId, "Key not found");
-                            const { key, serverUrl, metrics } = result;
-
-                            const currentRaw = metrics.bytesTransferredByUserId[keyId] || 0;
-                            usageOffsets[keyId] = currentRaw;
-                            saveOffsets();
-
-                            if (blockedRegistry[keyId]) {
-                                delete blockedRegistry[keyId];
-                                saveBlockedRegistry();
-                            }
-
-                            const planBytes = Math.floor(parseFloat(p.gb) * 1024 * 1024 * 1024);
-                            const finalLimitBytes = currentRaw + planBytes;
-                            const newDate = calculateExtendedDate(key.name, p.days);
-
-                            let cleanName = key.name.split('|')[0].trim().replace(/^🔴\s*\[BLOCKED\]\s*/, '').replace(/^🔴\s*/, '');
-                            await axiosClient.put(`${serverUrl}/access-keys/${keyId}/name`, { name: `${cleanName} | ${newDate}` });
-                            await axiosClient.put(`${serverUrl}/access-keys/${keyId}/data-limit`, { limit: { bytes: finalLimitBytes } });
-
-                            bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
-                            bot.sendMessage(chatId, `✅ <b>Admin Renew Success!</b>\n\n👤 User: ${escapeHtml(cleanName)}\n📅 New Expire: ${newDate}\n📦 Data: ${p.gb} GB (Reset &amp; TopUp)`, { parse_mode: 'HTML' });
-                        } catch (e) { bot.sendMessage(chatId, "❌ Error extending key."); }
+                            const r = await applyRenewal(srv.url, keyId, p.gb, p.days);
+                            bot.sendMessage(chatId, `✅ <b>Restart &amp; Topup Success!</b>\n\n👤 User: ${escapeHtml(r.name)}\n📅 New Expire: ${r.newDate}\n⬇️ Used: 0 B\n📦 Limit: ${p.gb} GB`, { parse_mode: 'HTML' });
+                        } catch (e) { bot.sendMessage(chatId, `❌ ${e.status ? e.message : 'Error extending key.'}`); }
                         return;
                     }
                     if (data.startsWith('del_')) {
                         ack();
+                        const [, srvIdx, kid] = data.split('_');
+                        const srv = getServers()[Number(srvIdx)];
+                        if (kid === undefined || !srv) return bot.sendMessage(chatId, "⚠️ ခလုတ်ဟောင်းဖြစ်နေပါသည်။ User ကို ပြန်ရွေးပါ။");
                         try {
-                            const result = await findKeyInAllServers(data.split('_')[1]);
-                            if (result) {
-                                await axiosClient.delete(`${result.serverUrl}/access-keys/${result.key.id}`);
-                                bot.sendMessage(chatId, "✅ User Deleted.");
-                                bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
-                            } else { bot.sendMessage(chatId, "Key not found"); }
-                        } catch (e) {}
+                            await axiosClient.delete(`${srv.url}/access-keys/${kid}`);
+                            bot.sendMessage(chatId, "✅ User Deleted.");
+                            bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
+                        } catch (e) { bot.sendMessage(chatId, "Key not found"); }
                         return;
                     }
 
@@ -3661,7 +3748,7 @@ async function startBot() {
                         if (!key.name.includes(`(R-${rUser})`)) return bot.sendMessage(chatId, "⚠️ Access Denied. Not your user.");
                         const rawUsage = mRes.data.bytesTransferredByUserId[key.id] || 0;
                         const rawLimit = key.dataLimit ? key.dataLimit.bytes : 0;
-                        const { displayUsed, displayLimit } = getDisplayData(key.id, rawUsage, rawLimit);
+                        const { displayUsed, displayLimit } = getDisplayData(targetServer.url, key.id, rawUsage, rawLimit);
 
                         let cleanName = key.name; let expireDate = "N/A";
                         if (key.name.includes('|')) {
@@ -3723,46 +3810,20 @@ async function startBot() {
                     if (!rUser) { ack({ text: "Session Expired.", show_alert: true }); return; }
                     const parts = data.split('_');
                     const srvIdx = parseInt(parts[1], 10); const keyId = parts[2]; const planIdx = parseInt(parts[3], 10);
-                    const servers = getServers(); const targetServer = servers[srvIdx];
+                    const targetServer = getServers()[srvIdx];
                     const plansToUse = (config.reseller_plans && config.reseller_plans.length > 0) ? config.reseller_plans : config.plans;
-                    const p = plansToUse[planIdx];
-                    const resellerIdx = resellers.findIndex(r => r.username === rUser);
-                    if (resellerIdx === -1 || parseInt(resellers[resellerIdx].balance, 10) < parseInt(p.price, 10)) {
+                    const p = (plansToUse || [])[planIdx];
+                    const reseller = resellers.find(r => r.username === rUser);
+                    if (!targetServer || !p || !reseller || parseInt(reseller.balance, 10) < parseInt(p.price, 10)) {
                         ack({ text: "⚠️ Insufficient Balance!", show_alert: true });
                         return;
                     }
                     ack();
+                    bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
                     try {
-                        const [kRes, mRes] = await Promise.all([
-                            axiosClient.get(`${targetServer.url}/access-keys`),
-                            axiosClient.get(`${targetServer.url}/metrics/transfer`)
-                        ]);
-                        const key = kRes.data.accessKeys.find(k => String(k.id) === String(keyId));
-                        if (!key) return bot.sendMessage(chatId, "Key not found");
-
-                        const currentRaw = mRes.data.bytesTransferredByUserId[keyId] || 0;
-                        usageOffsets[keyId] = currentRaw;
-                        saveOffsets();
-
-                        if (blockedRegistry[keyId]) {
-                            delete blockedRegistry[keyId];
-                            saveBlockedRegistry();
-                        }
-
-                        const planBytes = Math.floor(parseFloat(p.gb) * 1024 * 1024 * 1024);
-                        const finalLimitBytes = currentRaw + planBytes;
-                        const newDate = calculateExtendedDate(key.name, p.days);
-
-                        let cleanName = key.name.split('|')[0].trim().replace(/^🔴\s*\[BLOCKED\]\s*/, '').replace(/^🔴\s*/, '');
-                        await axiosClient.put(`${targetServer.url}/access-keys/${keyId}/name`, { name: `${cleanName} | ${newDate}` });
-                        await axiosClient.put(`${targetServer.url}/access-keys/${keyId}/data-limit`, { limit: { bytes: finalLimitBytes } });
-
-                        resellers[resellerIdx].balance = parseInt(resellers[resellerIdx].balance, 10) - parseInt(p.price, 10);
-                        saveResellers();
-
-                        bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
-                        bot.sendMessage(chatId, `✅ <b>Extension Successful!</b>\n\n👤 User: ${escapeHtml(cleanName)}\n📅 New Expire: ${newDate}\n📦 Data: ${p.gb} GB (Reset &amp; TopUp)`, { parse_mode: 'HTML' });
-                    } catch (e) { bot.sendMessage(chatId, "❌ Error extending key."); }
+                        const r = await resellerRenew(rUser, targetServer.url, keyId, p);
+                        bot.sendMessage(chatId, `✅ <b>Restart &amp; Topup Successful!</b>\n\n👤 User: ${escapeHtml(r.name)}\n📅 New Expire: ${r.newDate}\n⬇️ Used: 0 B\n📦 Limit: ${p.gb} GB\n💰 Balance: ${r.balance} Ks`, { parse_mode: 'HTML', reply_markup: { keyboard: getResellerMenu(rUser, r.balance), resize_keyboard: true } });
+                    } catch (e) { bot.sendMessage(chatId, `❌ ${e.status ? e.message : 'Error extending key.'}`); }
                     return;
                 }
             } catch (err) {
@@ -3838,10 +3899,10 @@ async function startBot() {
                                 const newName = `🔴 [BLOCKED] ${key.name}`;
                                 await axiosClient.put(`${serverUrl}/access-keys/${key.id}/name`, { name: newName });
                                 await axiosClient.put(`${serverUrl}/access-keys/${key.id}/data-limit`, { limit: { bytes: 0 } });
-                                if (!blockedRegistry[key.id]) {
-                                    blockedRegistry[key.id] = now;
+                                if (!blockedRegistry[offsetKey(serverUrl, key.id)]) {
+                                    blockedRegistry[offsetKey(serverUrl, key.id)] = now;
                                     saveBlockedRegistry();
-                                    const { displayUsed } = getDisplayData(key.id, usage, limit);
+                                    const { displayUsed } = getDisplayData(serverUrl, key.id, usage, limit);
                                     const msg = `🚫 <b>AUTO BLOCKED (Data Full)</b>\n\n👤 Name: ${escapeHtml(key.name)}\n⬇️ Used: ${formatBytes(displayUsed)}`;
                                     ADMIN_IDS.forEach(aid => bot.sendMessage(aid, msg, { parse_mode: 'HTML' }).catch(() => {}));
                                 }
