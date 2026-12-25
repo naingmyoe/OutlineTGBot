@@ -1233,7 +1233,7 @@ app.post('/api/mini/edit-key', requireMiniAuth, async (req, res) => {
     try {
         const finalName = expireDate ? `${String(name).trim()} | ${expireDate}` : String(name).trim();
         if (restartTopup === true) {
-            await applyRenewal(mapping.serverUrl, mapping.keyId, Number(limitGB), 0, finalName);
+            await applyRenewal(mapping.serverUrl, mapping.keyId, Number(limitGB), 0, finalName, { actor: 'Admin', via: 'Mini App' });
             return res.json({ success: true });
         }
         await axiosClient.put(`${mapping.serverUrl}/access-keys/${mapping.keyId}/name`, { name: finalName });
@@ -1318,6 +1318,89 @@ async function getRenewableKey(token, userId, isAdmin) {
     if (name.includes('TEST_')) throw httpError(403, 'Trial Key ကို သက်တမ်းတိုး၍ မရပါ');
     return { key, own, serverUrl: mapping.serverUrl };
 }
+
+// ============ TOPUP HISTORY / ALERTS ============
+const HISTORY_FILE = path.join(__dirname, 'history.json');
+const REMIND_FILE = path.join(__dirname, 'reminders.json');
+let history = [], reminded = {};
+try { history = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8')); } catch (e) {}
+try { reminded = JSON.parse(fs.readFileSync(REMIND_FILE, 'utf8')); } catch (e) {}
+
+function addHistory(entry) {
+    try {
+        history.push({ time: moment.tz('Asia/Yangon').format('YYYY-MM-DD HH:mm:ss'), ...entry });
+        if (history.length > 5000) history = history.slice(-5000);
+        writePrivate(HISTORY_FILE, JSON.stringify(history));
+    } catch (e) { console.error('[HISTORY]', e.message); }
+}
+function addBalanceHistory(reseller, amount, balance, actor, via) {
+    if (Number(amount)) addHistory({ type: 'balance', reseller, amount: Number(amount), balance: Number(balance), actor, via });
+}
+
+function ownerChats(name) {
+    const id = String(name).match(/\[ID:(\d+)\]/);
+    if (id) return [id[1]];
+    const r = String(name).match(/\(R-([^)]+)\)/);
+    return r ? Object.keys(resellerSessions).filter(c => resellerSessions[c] === r[1]) : [];
+}
+function saveReminded() {
+    try { writePrivate(REMIND_FILE, JSON.stringify(reminded)); } catch (e) {}
+}
+// တစ်ကြိမ်သာ ပို့သည်။ ပို့မရလျှင်လည်း ထပ်ခါထပ်ခါ မကြိုးစားပါ
+function sendOnce(flag, chats, text) {
+    if (reminded[flag] || !chats.length) return;
+    reminded[flag] = Date.now();
+    saveReminded();
+    chats.forEach(c => bot.sendMessage(c, text, { parse_mode: 'HTML' }).catch(() => {}));
+}
+// သက်တမ်း ၃ ရက်အလို နှင့် Data 80% သတိပေးစာ
+function remindOwner(key, serverUrl, usage, limit, expireDate) {
+    const chats = ownerChats(key.name);
+    const id = crypto.createHash('sha256').update(`${serverUrl}|${key.password}`).digest('hex').slice(0, 20);
+    const title = escapeHtml(String(key.name).split('|')[0].replace(/\[ID:\d+\]/, '').trim());
+    if (/^\d{4}-\d{2}-\d{2}$/.test(expireDate || '')) {
+        const left = moment.tz(expireDate, 'YYYY-MM-DD', 'Asia/Yangon').diff(moment.tz('Asia/Yangon').startOf('day'), 'days');
+        if (left >= 0 && left <= 3) sendOnce(`exp|${id}|${expireDate}`, chats, `⏰ <b>သက်တမ်းကုန်ခါနီးပါပြီ</b>\n\n👤 ${title}\n📅 ကုန်ဆုံးရက်: ${expireDate} (${left === 0 ? 'ဒီနေ့' : left + ' ရက်လို'})\n\nဆက်သုံးလိုပါက သက်တမ်းတိုးပါ။`);
+    }
+    if (limit > 5000) {
+        const { displayUsed, displayLimit } = getDisplayData(serverUrl, key.id, usage, limit);
+        if (!displayLimit) return;
+        const percent = displayUsed / displayLimit * 100;
+        if (percent < 80) {
+            if (reminded[`data|${id}`]) { delete reminded[`data|${id}`]; saveReminded(); }
+        } else if (percent < 100) {
+            sendOnce(`data|${id}`, chats, `📊 <b>Data ${Math.floor(percent)}% သုံးပြီးပါပြီ</b>\n\n👤 ${title}\n⬇️ ${(displayUsed / 1073741824).toFixed(2)} GB / ${(displayLimit / 1073741824).toFixed(2)} GB\n\nData ကုန်လျှင် Key ပိတ်သွားပါမည်။`);
+        }
+    }
+}
+
+// Server ချိတ်မရ ၃ ကြိမ်ဆက်ဖြစ်လျှင် Admin ကို အကြောင်းကြားသည်
+const serverHealth = {};
+let checkingServers = false;
+async function checkServers() {
+    if (checkingServers || !bot) return;
+    checkingServers = true;
+    try {
+        await Promise.all(getServers().filter(isServerEnabled).map(async (srv) => {
+            const h = serverHealth[srv.url] || (serverHealth[srv.url] = { fails: 0, down: false });
+            const tell = text => adminChatIds().forEach(a => bot.sendMessage(a, text, { parse_mode: 'HTML' }).catch(() => {}));
+            const label = escapeHtml(srv.name || 'Server');
+            try {
+                await axiosClient.get(`${String(srv.url).replace(/\/$/, '')}/server`, { timeout: 10000 });
+                if (h.down) tell(`✅ <b>SERVER ပြန်တက်ပါပြီ</b>\n\n🖥️ ${label}`);
+                h.fails = 0; h.down = false;
+            } catch (e) {
+                if (++h.fails >= 3 && !h.down) {
+                    h.down = true;
+                    tell(`🔴 <b>SERVER ချိတ်မရပါ</b>\n\n🖥️ ${label}\n🕒 ${moment.tz('Asia/Yangon').format('YYYY-MM-DD HH:mm')}`);
+                }
+            }
+        }));
+    } finally { checkingServers = false; }
+}
+setInterval(checkServers, 60 * 1000);
+
+app.get('/api/history', requirePanelAuth, (req, res) => res.json(history.slice().reverse()));
 
 // ============ RESTART & TOPUP ============
 // Outline ၏ used data ကို reset လုပ်၍မရသဖြင့် password / port / method တူသော key အသစ်ဖြင့် အစားထိုးသည်
@@ -1421,7 +1504,7 @@ setInterval(recoverPendingKeys, 2 * 60 * 1000);
 setTimeout(recoverPendingKeys, 15 * 1000);
 
 // ရက်ကို လက်ကျန်ရက်ပေါ် ထပ်ပေါင်း၊ Data ကို အသစ်ပြန်စသည်။ name ပေးလျှင် ထိုအမည်/ရက်ကို တိုက်ရိုက်သုံးသည်
-async function applyRenewal(serverUrl, keyId, gb, days, name) {
+async function applyRenewal(serverUrl, keyId, gb, days, name, by = {}) {
     const lock = `${String(serverUrl).replace(/\/$/, '')}|${keyId}`;
     if (renewingKeys.has(lock)) throw httpError(409, 'ဤ Key ကို သက်တမ်းတိုးနေဆဲ ဖြစ်ပါသည်');
     renewingKeys.add(lock);
@@ -1433,6 +1516,8 @@ async function applyRenewal(serverUrl, keyId, gb, days, name) {
         if (name !== undefined && newDate && newDate < yangonToday()) throw httpError(400, 'ကုန်ဆုံးရက်က ကျော်နေပါသည်။ ရက်အသစ် ရွေးပါ');
         const cleanName = String(name === undefined ? key.name || '' : name).split('|')[0].replace(/🔴\s*(\[BLOCKED\]\s*)?/g, '').trim();
         const fresh = await restartKey(serverUrl, keyId, gb, name === undefined ? `${cleanName} | ${newDate}` : String(name).replace(/🔴\s*(\[BLOCKED\]\s*)?/g, '').trim());
+        const srv = getServers().find(x => String(x.url).replace(/\/$/, '') === String(serverUrl).replace(/\/$/, ''));
+        addHistory({ type: 'renew', key: cleanName, keyId: fresh.id, server: (srv && srv.name) || 'Server', gb: Number(gb), expire: newDate, ...by });
         return { newDate, name: cleanName, keyId: fresh.id };
     } finally {
         renewingKeys.delete(lock);
@@ -1440,7 +1525,7 @@ async function applyRenewal(serverUrl, keyId, gb, days, name) {
 }
 
 // Reseller: balance ကို အရင်နှုတ်ပြီး မအောင်မြင်လျှင် ပြန်ထည့်ပေးသည်
-async function resellerRenew(rUser, serverUrl, keyId, plan) {
+async function resellerRenew(rUser, serverUrl, keyId, plan, via) {
     const price = parseInt(plan && plan.price, 10);
     if (!plan || !Number.isFinite(price)) throw httpError(400, 'Package မတွေ့ပါ');
     const kRes = await axiosClient.get(`${serverUrl}/access-keys`);
@@ -1453,7 +1538,7 @@ async function resellerRenew(rUser, serverUrl, keyId, plan) {
     r.balance = parseInt(r.balance, 10) - price;
     saveResellers();
     try {
-        const out = await applyRenewal(serverUrl, keyId, plan.gb, plan.days);
+        const out = await applyRenewal(serverUrl, keyId, plan.gb, plan.days, undefined, { actor: `Reseller ${rUser}`, reseller: rUser, amount: -price, balance: r.balance, via });
         return { ...out, balance: r.balance };
     } catch (e) {
         const cur = resellers.find(x => x.username === rUser);
@@ -1516,7 +1601,7 @@ app.post('/api/mini/reseller-renew', requireMiniAuth, async (req, res) => {
         const mapping = ssconfMap[req.body.token];
         if (!mapping) throw httpError(404, 'Key မတွေ့ပါ');
         const plans = (config.reseller_plans && config.reseller_plans.length) ? config.reseller_plans : config.plans;
-        const out = await resellerRenew(rUser, mapping.serverUrl, mapping.keyId, (plans || [])[Number(req.body.planIndex)]);
+        const out = await resellerRenew(rUser, mapping.serverUrl, mapping.keyId, (plans || [])[Number(req.body.planIndex)], 'Mini App');
         res.json({ success: true, expireDate: out.newDate, balance: out.balance });
     } catch (e) { sendError(res, e); }
 });
@@ -1557,7 +1642,7 @@ app.post('/api/renew-key', requirePanelAuth, async (req, res) => {
         const { serverUrl, keyId, gb, name } = req.body;
         const srv = getServers().find(x => String(x.url).replace(/\/$/, '') === String(serverUrl || '').replace(/\/$/, ''));
         if (!srv) throw httpError(403, 'Server URL is not registered in panel config.');
-        const out = await applyRenewal(srv.url, keyId, gb, 0, String(name || ''));
+        const out = await applyRenewal(srv.url, keyId, gb, 0, String(name || ''), { actor: 'Admin', via: 'Web' });
         res.json({ success: true, keyId: out.keyId });
     } catch (e) { sendError(res, e); }
 });
@@ -1604,7 +1689,7 @@ app.post('/api/mini/renew-code', requireMiniAuth, async (req, res) => {
     try {
         const { key, serverUrl } = await getRenewableKey(req.body.token, userId, req.isAdmin);
         used = claimCode(userId, req.body.code, `Renew key #${key.id}`);
-        const r = await applyRenewal(serverUrl, key.id, used.gb, used.days);
+        const r = await applyRenewal(serverUrl, key.id, used.gb, used.days, undefined, { actor: `User ${userId}`, via: 'Redeem Code', code: used.code });
         const info = `👤 ${escapeHtml(r.name)}\n📅 New Expire: ${r.newDate}\n📦 Data: ${used.gb} GB`;
         tellUserAndAdmins(userId, `<b>${escapeHtml(botText('renew_success'))}</b>\n${info}`, `🎟️ <b>CODE REDEEMED (Renew)</b>\n${info}\n🔑 <code>${used.code}</code>`);
         res.json({ success: true, expireDate: r.newDate });
@@ -1755,7 +1840,18 @@ app.post('/api/outline-proxy', requirePanelAuth, async (req, res) => {
 
     try {
         const cleanUrl = normalizedTarget + '/' + String(endpoint).replace(/^\//, '');
+        const limitEdit = safeMethod === 'PUT' && String(endpoint).match(/^\/?access-keys\/([^/]+)\/data-limit$/);
+        let oldKey = null;
+        if (limitEdit) {
+            try { oldKey = ((await axiosClient.get(`${normalizedTarget}/access-keys`)).data.accessKeys || []).find(k => String(k.id) === limitEdit[1]); } catch (e) {}
+        }
         const response = await axiosClient({ method: safeMethod, url: cleanUrl, data });
+        const bytes = data && data.limit && Number(data.limit.bytes);
+        if (oldKey && bytes > 5000 && Math.abs(bytes - (oldKey.dataLimit ? oldKey.dataLimit.bytes : 0)) > 20 * 1024 * 1024) {
+            const srv = getServers().find(x => String(x.url).replace(/\/$/, '') === normalizedTarget);
+            const [keyName, expire] = String(oldKey.name || '').split('|').map(x => x.trim());
+            addHistory({ type: 'edit', key: keyName, keyId: oldKey.id, server: (srv && srv.name) || 'Server', gb: Math.round((bytes - getOffset(normalizedTarget, oldKey.id)) / 1073741824 * 100) / 100, expire: expire || '', actor: 'Admin', via: 'Web' });
+        }
         res.json(response.data);
     } catch (error) {
         res.status(500).json({ error: error.message || "Failed to connect to Outline Server" });
@@ -1954,8 +2050,14 @@ app.post('/api/update-config', requirePanelAuth, (req, res) => {
         const needBotRestart = (sigBefore !== botStartSignature(config)) || !bot;
         saveConfig();
         if (Array.isArray(newResellers) && Array.isArray(resellerBase)) {
+            const before = resellers.map(r => ({ username: r.username, balance: Number(r.balance) || 0 }));
             resellers = mergeResellers(resellers, resellerBase, newResellers);
             saveResellers();
+            for (const r of newResellers) {
+                const prev = before.find(x => x.username === r.orig);
+                const now = resellers.find(x => x.username === String(r.username || '').trim());
+                if (now && (prev || !r.orig)) addBalanceHistory(now.username, now.balance - (prev ? prev.balance : 0), now.balance, 'Admin', 'Web');
+            }
         }
         res.json({ success: true, config: publicView() });
         if (needBotRestart) {
@@ -2029,7 +2131,8 @@ function buildBackup() {
             key_activity: keyActivity,
             sub_secret: SUB_SECRET,
             ssconf_map: ssconfMap,
-            redeem_codes: redeemCodes
+            redeem_codes: redeemCodes,
+            history
         }
     };
     return {
@@ -2124,6 +2227,7 @@ function applyBackup(parsed) {
     add(isPlainObject(files.usage_offsets), OFFSET_FILE, files.usage_offsets);
     add(isPlainObject(files.key_activity), ACTIVITY_FILE, files.key_activity);
     add(isPlainObject(files.ssconf_map), SSCONF_MAP_FILE, files.ssconf_map);
+    add(Array.isArray(files.history), HISTORY_FILE, files.history);
 
     // Restore လုပ်လျှင်လည်း သုံးပြီးသား code များ ပြန်သုံးမရစေရ
     if (isPlainObject(files.redeem_codes)) {
@@ -2649,6 +2753,7 @@ async function startBot() {
                     const newReseller = { username: state.username, password_hash: hashResellerPassword(state.password), balance: initBalance };
                     resellers.push(newReseller);
                     saveResellers();
+                    addBalanceHistory(newReseller.username, initBalance, initBalance, 'Admin', 'Bot');
                     delete userStates[chatId];
                     saveUserStates();
                     return bot.sendMessage(chatId, `✅ <b>Reseller အသစ်ဖွင့်ခြင်း အောင်မြင်ပါသည်!</b>\n\n👤 <b>Username:</b> <code>${escapeHtml(newReseller.username)}</code>\n🔑 <b>Password:</b> <code>${escapeHtml(state.password)}</code>\n💰 <b>Balance:</b> ${newReseller.balance} Ks`, {
@@ -2717,8 +2822,10 @@ async function startBot() {
                     if (isNaN(newBal)) return retryReply("❌ ဂဏန်းသီးသန့်သာ ရိုက်ထည့်ပါ:");
                     const rIndex = resellers.findIndex(r => r.username === targetReseller);
                     if (rIndex !== -1) {
+                        const oldBal = Number(resellers[rIndex].balance) || 0;
                         resellers[rIndex].balance = newBal;
                         saveResellers();
+                        addBalanceHistory(targetReseller, newBal - oldBal, newBal, 'Admin', 'Bot');
                         bot.sendMessage(chatId, `✅ <b>Balance ပြင်ဆင်ခြင်း အောင်မြင်ပါသည်!</b>\n\n👤 Reseller: <code>${escapeHtml(targetReseller)}</code>\n💰 Current Balance: ${newBal} Ks`, {
                             parse_mode: 'HTML',
                             reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true }
@@ -2816,6 +2923,7 @@ async function startBot() {
 
                             resellers[rIndex].balance -= parseInt(plan.price, 10);
                             saveResellers();
+                            addHistory({ type: 'new', key: customerName, keyId: data.id, server: data._serverName, gb: Number(plan.gb), expire: expireDate, actor: `Reseller ${rUsername}`, reseller: rUsername, amount: -parseInt(plan.price, 10), balance: resellers[rIndex].balance, via: 'Bot' });
 
                             let outlineUrl = `${formatAccessUrl(data.accessUrl)}#${encodeURIComponent(customerName)}`;
                             let ssconfUrl = getSsconfUrl(data._serverUrl, data.id, customerName);
@@ -2843,6 +2951,7 @@ async function startBot() {
                     if (rIndex !== -1) {
                         resellers[rIndex].balance = parseInt(resellers[rIndex].balance, 10) + amount;
                         saveResellers();
+                        addBalanceHistory(targetReseller, amount, resellers[rIndex].balance, 'Admin', 'Bot');
                         bot.sendMessage(chatId, `✅ <b>Topup Success!</b>\n👤 Reseller: ${escapeHtml(targetReseller)}\n💰 Added: ${amount} Ks\n💰 New Balance: ${resellers[rIndex].balance} Ks`, {
                             parse_mode: 'HTML',
                             reply_markup: { keyboard: getMainMenu(chatId), resize_keyboard: true }
@@ -3773,7 +3882,7 @@ async function startBot() {
                         if (planIdx === undefined || !srv || !p) return bot.sendMessage(chatId, "⚠️ ခလုတ်ဟောင်းဖြစ်နေပါသည်။ User ကို ပြန်ရွေးပါ။");
                         bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
                         try {
-                            const r = await applyRenewal(srv.url, keyId, p.gb, p.days);
+                            const r = await applyRenewal(srv.url, keyId, p.gb, p.days, undefined, { actor: 'Admin', via: 'Bot' });
                             bot.sendMessage(chatId, `✅ <b>Restart &amp; Topup Success!</b>\n\n👤 User: ${escapeHtml(r.name)}\n📅 New Expire: ${r.newDate}\n⬇️ Used: 0 B\n📦 Limit: ${p.gb} GB`, { parse_mode: 'HTML' });
                         } catch (e) { bot.sendMessage(chatId, `❌ ${e.status ? e.message : 'Error extending key.'}`); }
                         return;
@@ -3813,7 +3922,7 @@ async function startBot() {
                         });
                         if (orderSnapshot.type === 'RENEW') {
                             try {
-                                const r = await applyRenewal(orderSnapshot.renewServerUrl, orderSnapshot.renewKeyId, plan.gb, plan.days);
+                                const r = await applyRenewal(orderSnapshot.renewServerUrl, orderSnapshot.renewKeyId, plan.gb, plan.days, undefined, { actor: `User ${buyerId} (Approve: ${adminName})`, via: 'Slip' });
                                 bot.sendMessage(buyerId, `<b>${escapeHtml(botText('renew_success'))}</b>\n\n👤 ${escapeHtml(r.name)}\n📅 New Expire: ${r.newDate}\n📦 Data: ${plan.gb} GB`, { parse_mode: 'HTML' });
                             } catch (e) {
                                 userStates[buyerId] = orderSnapshot;
@@ -3959,7 +4068,7 @@ async function startBot() {
                     ack();
                     bot.deleteMessage(chatId, q.message.message_id).catch(() => {});
                     try {
-                        const r = await resellerRenew(rUser, targetServer.url, keyId, p);
+                        const r = await resellerRenew(rUser, targetServer.url, keyId, p, 'Bot');
                         bot.sendMessage(chatId, `✅ <b>Restart &amp; Topup Successful!</b>\n\n👤 User: ${escapeHtml(r.name)}\n📅 New Expire: ${r.newDate}\n⬇️ Used: 0 B\n📦 Limit: ${p.gb} GB\n💰 Balance: ${r.balance} Ks`, { parse_mode: 'HTML', reply_markup: { keyboard: getResellerMenu(rUser, r.balance), resize_keyboard: true } });
                     } catch (e) { bot.sendMessage(chatId, `❌ ${e.status ? e.message : 'Error extending key.'}`); }
                     return;
@@ -4007,6 +4116,9 @@ async function startBot() {
                         if (key.name.includes('|')) expireDateStr = key.name.split('|').pop().trim();
                         const isTrial = key.name.startsWith("TEST_");
                         const expiredStatus = isExpired(expireDateStr);
+                        if (!isTrial && !expiredStatus && !key.name.startsWith("🔴")) {
+                            try { remindOwner(key, serverUrl, usage, limit, expireDateStr); } catch (e) { console.error('[REMIND]', e.message); }
+                        }
 
                         if (key.name.startsWith("🔴")) {
                             if (limit !== 0) { await axiosClient.put(`${serverUrl}/access-keys/${key.id}/data-limit`, { limit: { bytes: 0 } }); }
