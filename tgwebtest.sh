@@ -1941,7 +1941,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
                     let finalLimit = newQuota; 
                     if (targetId) { 
                         const offset = offsetOf(targetUrl, targetId);
-                        finalLimit = offset + newQuota; 
+                        finalLimit = Math.max(1, offset + newQuota); 
                     } 
                     await callOutlineProxy(targetUrl, `/access-keys/${targetId}/data-limit`, 'PUT', { limit: { bytes: finalLimit } });
                 } else { 
