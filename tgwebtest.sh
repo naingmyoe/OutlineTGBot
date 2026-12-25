@@ -219,6 +219,10 @@ cat << 'EOF' > /var/www/html/admin/index.html
                     <i data-lucide="ticket" class="w-5 h-5"></i>
                     <span>Redeem Codes</span>
                 </button>
+                <button onclick="navigate('history')" id="nav-history" class="nav-item w-full flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold transition-all">
+                    <i data-lucide="history" class="w-5 h-5"></i>
+                    <span>Topup History</span>
+                </button>
                 <button onclick="navigate('backup')" id="nav-backup" class="nav-item w-full flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-semibold transition-all">
                     <i data-lucide="database-backup" class="w-5 h-5"></i>
                     <span>Backup & Restore</span>
@@ -671,6 +675,23 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 </div>
 
                 <!-- VIEW 6: BACKUP & RESTORE -->
+                <div id="view-history" class="view-section hidden space-y-4">
+                    <div class="bg-white p-4 rounded-2xl border border-slate-200/80 space-y-3">
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <select id="history-type" onchange="renderHistory()" class="border border-slate-200 rounded-xl px-3 py-2 text-sm">
+                                <option value="">အားလုံး</option><option value="renew">သက်တမ်းတိုး / Top-Up</option><option value="new">Reseller Key အသစ်</option><option value="edit">GB ပြင်ဆင်</option><option value="balance">Reseller Balance</option>
+                            </select>
+                            <select id="history-reseller" onchange="renderHistory()" class="border border-slate-200 rounded-xl px-3 py-2 text-sm"></select>
+                            <input id="history-search" oninput="renderHistory()" placeholder="Key အမည် / ID ရှာရန်" class="border border-slate-200 rounded-xl px-3 py-2 text-sm">
+                        </div>
+                        <div class="flex items-center justify-between gap-2">
+                            <p id="history-count" class="text-xs text-slate-500"></p>
+                            <button onclick="loadHistory()" class="px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-lg text-xs font-bold">Refresh</button>
+                        </div>
+                        <div id="history-list" class="space-y-2"></div>
+                    </div>
+                </div>
+
                 <div id="view-backup" class="view-section hidden space-y-6">
                     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
                         <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
@@ -801,6 +822,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
             bot:       { title: 'Telegram Bot Config', subtitle: 'Configure bot token, admin IDs, welcome messages, and menu buttons', isSettings: true },
             reseller:  { title: 'Reseller Management', subtitle: 'Manage reseller accounts, wallet balances, and wholesale plans', isSettings: true },
             plans:     { title: 'Shop, Plans & Payments', subtitle: 'Set customer VPN packages, payment wallets, and free trial rules', isSettings: true },
+            history: { title: 'Topup History', subtitle: 'Top-up and balance records' },
             codes:     { title: 'Redeem Codes', subtitle: 'Single-use codes with data and days', isSettings: false },
             backup:    { title: 'Backup & Restore', subtitle: 'Auto backup schedule, download, and restore', isSettings: true }
         };
@@ -1011,6 +1033,7 @@ cat << 'EOF' > /var/www/html/admin/index.html
             }
             if (viewId === 'backup') loadBackupStatus();
             if (viewId === 'codes') loadCodes();
+            if (viewId === 'history') loadHistory();
             if (expandedReseller > -1) { expandedReseller = -1; renderResellers(); }
             closeDrawer();
             lucide.createIcons();
@@ -1717,6 +1740,42 @@ cat << 'EOF' > /var/www/html/admin/index.html
                 showToast('Bot', 'Restart ပြီးပါပြီ');
             } catch (e) { showToast('Error', e.message, 'error'); }
             finally { btn.disabled = false; btn.textContent = 'Bot Restart'; }
+        }
+
+        let historyList = [];
+
+        async function loadHistory() {
+            try {
+                historyList = await codeApi('/history');
+                const sel = document.getElementById('history-reseller');
+                const current = sel.value;
+                sel.innerHTML = '';
+                sel.add(new Option('Reseller အားလုံး', ''));
+                [...new Set(historyList.map(h => h.reseller).filter(Boolean))].sort().forEach(r => sel.add(new Option(r, r)));
+                sel.value = current;
+                renderHistory();
+            } catch (e) { document.getElementById('history-list').textContent = e.message; }
+        }
+
+        function renderHistory() {
+            const val = id => document.getElementById(id).value;
+            const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+            const type = val('history-type'), reseller = val('history-reseller'), q = val('history-search').trim().toLowerCase();
+            const rows = historyList.filter(h => (!type || h.type === type) && (!reseller || h.reseller === reseller)
+                && (!q || `${h.key || ''} ${h.keyId || ''} ${h.actor || ''}`.toLowerCase().includes(q)));
+            const names = { renew: 'Top-Up', new: 'Key အသစ်', edit: 'GB ပြင်ဆင်', balance: 'Balance' };
+            const money = h => h.amount ? `<span class="${h.amount > 0 ? 'text-emerald-600' : 'text-red-600'} font-bold">${h.amount > 0 ? '+' : ''}${Number(h.amount)} Ks</span> (ကျန် ${Number(h.balance)} Ks)` : '';
+            document.getElementById('history-count').textContent = `${rows.length} ခု${rows.length > 300 ? ' (နောက်ဆုံး ၃၀၀ ပြထားသည်)' : ''}`;
+            document.getElementById('history-list').innerHTML = rows.slice(0, 300).map(h => `
+                <div class="p-3 border border-slate-200 rounded-xl text-xs text-slate-600 space-y-1">
+                    <div class="flex justify-between gap-2"><span class="font-bold text-indigo-700">${names[h.type] || esc(h.type)}</span><span class="text-slate-400">${esc(h.time)}</span></div>
+                    ${h.type === 'balance'
+                        ? `<p class="text-sm font-bold text-slate-900">${esc(h.reseller)}</p>`
+                        : `<p class="text-sm font-bold text-slate-900 break-all">${esc(h.key)} <span class="text-slate-400 font-normal">#${esc(h.keyId)} · ${esc(h.server)}</span></p>
+                           <p>📦 ${Number(h.gb)} GB${h.expire ? ` · 📅 ${esc(h.expire)}` : ''}</p>`}
+                    ${h.amount ? `<p>${money(h)}</p>` : ''}
+                    <p class="text-slate-500">👤 ${esc(h.actor)} · ${esc(h.via)}${h.code ? ` · ${esc(h.code)}` : ''}</p>
+                </div>`).join('') || '<p class="py-6 text-center text-xs text-slate-400">မှတ်တမ်း မရှိသေးပါ</p>';
         }
 
         let redeemList = [];
