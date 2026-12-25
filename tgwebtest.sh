@@ -1388,11 +1388,12 @@ cat << 'EOF' > /var/www/html/admin/index.html
         async function toggleKey(id, isBlocked, serverUrlEnc) {
             const url = decodeURIComponent(serverUrlEnc);
             try {
-                if(isBlocked) await callOutlineProxy(url, `/access-keys/${id}/data-limit`, 'DELETE');
-                else await callOutlineProxy(url, `/access-keys/${id}/data-limit`, 'PUT', { limit: { bytes: 1 } });
+                const r = await fetch(`${nodeApi}/toggle-key`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ serverUrl: url, keyId: id, enable: isBlocked }) });
+                const out = await r.json().catch(() => ({}));
+                if (!r.ok) throw new Error(out.error || 'Action failed');
                 showToast(isBlocked ? "Enabled" : "Disabled", isBlocked ? "Key activated" : "Key blocked");
                 refreshData();
-            } catch(e) { showToast("Error", "Action failed", 'error'); }
+            } catch(e) { showToast("Error", e.message || "Action failed", 'error'); }
         }
 
         async function deleteKey(id, serverUrlEnc) {
