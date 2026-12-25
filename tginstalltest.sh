@@ -932,6 +932,15 @@ app.get('/sub/:srvIdx/:keyId', async (req, res) => {
 });
 
 async function switchKeyServer(token, targetServerIndex) {
+    const m = ssconfMap[token];
+    const lock = m ? `${String(m.serverUrl).replace(/\/$/, '')}|${m.keyId}` : '';
+    if (renewingKeys.has(lock)) throw new Error('ဤ Key ကို ပြင်ဆင်နေဆဲ ဖြစ်ပါသည်');
+    renewingKeys.add(lock);
+    try { return await moveKeyToServer(token, targetServerIndex); }
+    finally { renewingKeys.delete(lock); }
+}
+
+async function moveKeyToServer(token, targetServerIndex) {
     const mapping = ssconfMap[token];
     if (!mapping) throw new Error('Key mapping not found');
 
@@ -958,6 +967,11 @@ async function switchKeyServer(token, targetServerIndex) {
 
     const remainingBytes = displayLimit > 0 ? Math.max(1024, displayLimit - displayUsed) : 0;
     const newKey = await createKeyOnServer(targetServerIndex, oldKey.name, remainingBytes);
+    // Used / Limit စုစုပေါင်းကို server အသစ်တွင် ဆက်ပြသည်
+    if (displayLimit > 0 && displayUsed > 0) {
+        usageOffsets[offsetKey(targetSrv.url, newKey.id)] = -displayUsed;
+        saveOffsets();
+    }
 
     // Update the SAME token -> BOTH ssconf:// AND Hiddify /sub/:token automatically follow!
     ssconfMap[token] = { serverUrl: String(targetSrv.url).replace(/\/$/, ''), keyId: String(newKey.id) };
@@ -1324,6 +1338,15 @@ async function restartKey(serverUrl, keyId, gb, name) {
     if (probe.password !== probePass) throw httpError(400, 'Outline Server ဗားရှင်း ဟောင်းနေပါသည်။ v1.8 အထက်သို့ update လုပ်ပါ');
 
     const body = { name: finalName, password: old.password, port: old.port, method: old.method, limit: { bytes } };
+    // မဖျက်ခင် မှတ်ထားသည်၊ ကြားဖြတ်ပျက်လျှင် recoverPendingKeys က ယခင်အတိုင်း ပြန်ဖန်တီးပေးမည်
+    const usage = (await axiosClient.get(`${base}/metrics/transfer`)).data.bytesTransferredByUserId || {};
+    const oldLimit = old.dataLimit ? old.dataLimit.bytes : -1;
+    const before = { name: old.name || '', password: old.password, port: old.port, method: old.method };
+    if (oldLimit >= 0) before.limit = { bytes: oldLimit > 5000 ? Math.max(1, oldLimit - (usage[keyId] || 0)) : oldLimit };
+    const pending = readPending();
+    pending[offsetKey(base, keyId)] = { base, oldId: String(keyId), before, used: getDisplayData(base, keyId, usage[keyId] || 0, Math.max(0, oldLimit)).displayUsed };
+    writePrivate(PENDING_FILE, JSON.stringify(pending, null, 2));
+
     await axiosClient.delete(`${base}/access-keys/${keyId}`);
     let fresh = null, lastError = null;
     for (let i = 0; i < 3 && !fresh; i++) {
@@ -1335,30 +1358,67 @@ async function restartKey(serverUrl, keyId, gb, name) {
         }
     }
     if (!fresh) {
-        try { fs.appendFileSync(path.join(__dirname, 'failed_renewals.json'), JSON.stringify({ at: new Date().toISOString(), serverUrl: base, oldId: keyId, ...body }) + '\n', { mode: 0o600 }); } catch (e) {}
-        console.error('[RENEW] Key re-create failed, saved to failed_renewals.json:', lastError && lastError.message);
-        throw httpError(500, 'Key ပြန်ဖန်တီးမရပါ။ Admin ကို ဆက်သွယ်ပါ (failed_renewals.json)');
+        console.error('[RENEW] Key re-create failed, will retry automatically:', lastError && lastError.message);
+        throw httpError(500, 'Server ချိတ်မရပါ။ Key ကို ယခင်အတိုင်း အလိုအလျောက် ပြန်ဖန်တီးပေးပါမည်');
     }
-
-    // Key ID အသစ်ကို link / session အားလုံးတွင် လိုက်ပြောင်းသည်
-    for (const val of Object.values(ssconfMap)) {
-        if (val && String(val.serverUrl).replace(/\/$/, '') === base && String(val.keyId) === String(keyId)) val.keyId = String(fresh.id);
-    }
-    saveSsconfMap();
-    usageOffsets[offsetKey(base, fresh.id)] = 0;
-    usageOffsets[`since|${offsetKey(base, fresh.id)}`] = Date.now();
-    delete usageOffsets[offsetKey(base, keyId)];
-    delete usageOffsets[`since|${offsetKey(base, keyId)}`];
-    saveOffsets();
-    delete blockedRegistry[offsetKey(base, keyId)];
-    delete blockedRegistry[keyId];
-    saveBlockedRegistry();
-    for (const st of Object.values(userStates)) {
-        if (st && st.renewServerUrl && String(st.renewServerUrl).replace(/\/$/, '') === base && String(st.renewKeyId) === String(keyId)) st.renewKeyId = fresh.id;
-    }
-    saveUserStates();
+    adoptKey(base, keyId, fresh.id);
+    clearPending(base, keyId);
     return fresh;
 }
+
+const PENDING_FILE = path.join(__dirname, 'pending_renewals.json');
+function readPending() {
+    try { return JSON.parse(fs.readFileSync(PENDING_FILE, 'utf8')); } catch (e) { return {}; }
+}
+function clearPending(base, keyId) {
+    const pending = readPending();
+    delete pending[offsetKey(base, keyId)];
+    writePrivate(PENDING_FILE, JSON.stringify(pending, null, 2));
+}
+
+// Key ID အသစ်ကို link / session အားလုံးတွင် လိုက်ပြောင်းသည်
+function adoptKey(base, oldId, newId, carried = 0) {
+    for (const val of Object.values(ssconfMap)) {
+        if (val && String(val.serverUrl).replace(/\/$/, '') === base && String(val.keyId) === String(oldId)) val.keyId = String(newId);
+    }
+    saveSsconfMap();
+    usageOffsets[offsetKey(base, newId)] = carried ? -carried : 0;
+    usageOffsets[`since|${offsetKey(base, newId)}`] = Date.now();
+    delete usageOffsets[offsetKey(base, oldId)];
+    delete usageOffsets[`since|${offsetKey(base, oldId)}`];
+    saveOffsets();
+    delete blockedRegistry[offsetKey(base, oldId)];
+    delete blockedRegistry[oldId];
+    saveBlockedRegistry();
+    for (const st of Object.values(userStates)) {
+        if (st && st.renewServerUrl && String(st.renewServerUrl).replace(/\/$/, '') === base && String(st.renewKeyId) === String(oldId)) st.renewKeyId = newId;
+    }
+    saveUserStates();
+}
+
+async function recoverPendingKeys() {
+    for (const { base, oldId, before, used } of Object.values(readPending())) {
+        const lock = `${base}|${oldId}`;
+        if (renewingKeys.has(lock)) continue;
+        renewingKeys.add(lock);
+        try {
+            loadConfig();
+            const keys = (await axiosClient.get(`${base}/access-keys`)).data.accessKeys || [];
+            if (!keys.some(k => String(k.id) === oldId)) {
+                const made = keys.find(k => k.password === before.password && k.port === before.port);
+                if (made) adoptKey(base, oldId, made.id);
+                else adoptKey(base, oldId, (await axiosClient.post(`${base}/access-keys`, before)).data.id, used);
+                console.log(`[RENEW] Recovered key ${oldId}`);
+            }
+            clearPending(base, oldId);
+        } catch (e) {
+        } finally {
+            renewingKeys.delete(lock);
+        }
+    }
+}
+setInterval(recoverPendingKeys, 2 * 60 * 1000);
+setTimeout(recoverPendingKeys, 15 * 1000);
 
 // ရက်ကို လက်ကျန်ရက်ပေါ် ထပ်ပေါင်း၊ Data ကို အသစ်ပြန်စသည်။ name ပေးလျှင် ထိုအမည်/ရက်ကို တိုက်ရိုက်သုံးသည်
 async function applyRenewal(serverUrl, keyId, gb, days, name) {
@@ -1458,6 +1518,35 @@ app.post('/api/mini/reseller-renew', requireMiniAuth, async (req, res) => {
         const plans = (config.reseller_plans && config.reseller_plans.length) ? config.reseller_plans : config.plans;
         const out = await resellerRenew(rUser, mapping.serverUrl, mapping.keyId, (plans || [])[Number(req.body.planIndex)]);
         res.json({ success: true, expireDate: out.newDate, balance: out.balance });
+    } catch (e) { sendError(res, e); }
+});
+
+// Web Panel: on/off ခလုတ် — ပိတ်ချိန်က limit ကို မှတ်ထားပြီး ပြန်ဖွင့်လျှင် ထိုအတိုင်း ပြန်ထားသည်
+app.post('/api/toggle-key', requirePanelAuth, async (req, res) => {
+    loadConfig();
+    try {
+        const { serverUrl, keyId, enable } = req.body;
+        const srv = getServers().find(x => String(x.url).replace(/\/$/, '') === String(serverUrl || '').replace(/\/$/, ''));
+        if (!srv) throw httpError(403, 'Server URL is not registered in panel config.');
+        const base = String(srv.url).replace(/\/$/, '');
+        const key = ((await axiosClient.get(`${base}/access-keys`)).data.accessKeys || []).find(k => String(k.id) === String(keyId));
+        if (!key) throw httpError(404, 'Key မတွေ့ပါ');
+        const hold = `hold|${offsetKey(base, key.id)}`;
+        const limitUrl = `${base}/access-keys/${key.id}/data-limit`;
+        const current = key.dataLimit ? key.dataLimit.bytes : -1; // -1 = အကန့်အသတ်မရှိ
+        if (!enable) {
+            if (current === -1 || current > 5000) { usageOffsets[hold] = current; saveOffsets(); }
+            await axiosClient.put(limitUrl, { limit: { bytes: 1 } });
+        } else {
+            if (String(key.name || '').startsWith('🔴')) throw httpError(400, 'Data ကုန် / ရက်ကုန်၍ ပိတ်ထားသော Key ဖြစ်ပါသည်။ Restart & Top Up လုပ်ပါ');
+            const saved = usageOffsets[hold];
+            if (saved === undefined) throw httpError(400, 'မူလ limit မှတ်တမ်း မရှိပါ။ Edit ထဲမှ GB ထည့်ပြီး Save လုပ်ပါ');
+            if (saved === -1) await axiosClient.delete(limitUrl);
+            else await axiosClient.put(limitUrl, { limit: { bytes: saved } });
+            delete usageOffsets[hold];
+            saveOffsets();
+        }
+        res.json({ success: true });
     } catch (e) { sendError(res, e); }
 });
 
