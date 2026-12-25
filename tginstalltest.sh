@@ -1225,7 +1225,7 @@ app.post('/api/mini/edit-key', requireMiniAuth, async (req, res) => {
         await axiosClient.put(`${mapping.serverUrl}/access-keys/${mapping.keyId}/name`, { name: finalName });
         if (limitGB !== undefined && limitGB !== '' && Number(limitGB) > 0) {
             const offset = getOffset(mapping.serverUrl, mapping.keyId);
-            const limitBytes = offset + Math.floor(Number(limitGB) * 1024 * 1024 * 1024);
+            const limitBytes = Math.max(1, offset + Math.floor(Number(limitGB) * 1024 * 1024 * 1024));
             await axiosClient.put(`${mapping.serverUrl}/access-keys/${mapping.keyId}/data-limit`, { limit: { bytes: limitBytes } });
         }
         res.json({ success: true });
@@ -1346,7 +1346,9 @@ async function restartKey(serverUrl, keyId, gb, name) {
     }
     saveSsconfMap();
     usageOffsets[offsetKey(base, fresh.id)] = 0;
+    usageOffsets[`since|${offsetKey(base, fresh.id)}`] = Date.now();
     delete usageOffsets[offsetKey(base, keyId)];
+    delete usageOffsets[`since|${offsetKey(base, keyId)}`];
     saveOffsets();
     delete blockedRegistry[offsetKey(base, keyId)];
     delete blockedRegistry[keyId];
@@ -1399,6 +1401,52 @@ async function resellerRenew(rUser, serverUrl, keyId, plan) {
         throw e;
     }
 }
+
+// ============ 30 ရက်ကျော် Plan အတွက် Data ကန့်သတ်ချက် ============
+// Outline က နောက်ဆုံး ၃၀ ရက်စာ usage ကိုသာ ရေတွက်သဖြင့် ၂၉ ရက်ပြည့်တိုင်း ကျန် GB ဖြင့် key ကို လဲပေးသည်။
+// သုံးပြီးသား GB ကို အနှုတ် offset အဖြစ် သိမ်းသဖြင့် Used / Limit က plan အတိုင်း ဆက်ပြသည်
+const CYCLE_MS = 29 * 24 * 60 * 60 * 1000;
+let cycleRunning = false;
+async function rotateLongPlanKeys() {
+    if (cycleRunning || restoreRunning) return;
+    cycleRunning = true;
+    try {
+        loadConfig();
+        for (const srv of getServers()) {
+            try {
+                const base = String(srv.url).replace(/\/$/, '');
+                const keys = (await axiosClient.get(`${base}/access-keys`)).data.accessKeys || [];
+                const usage = (await axiosClient.get(`${base}/metrics/transfer`)).data.bytesTransferredByUserId || {};
+                for (const key of keys) {
+                    const name = key.name || '';
+                    const limit = key.dataLimit ? key.dataLimit.bytes : 0;
+                    const date = name.includes('|') ? name.split('|').pop().trim() : '';
+                    if (limit <= 5000 || name.startsWith('🔴') || name.startsWith('TEST_') || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+                    const stamp = `since|${offsetKey(base, key.id)}`;
+                    const since = usageOffsets[stamp];
+                    if (!since) { usageOffsets[stamp] = Date.now(); saveOffsets(); continue; }
+                    if (Date.now() - since < CYCLE_MS) continue;
+                    // ၃၀ ရက်အတွင်း ကုန်မည့် plan ကို လဲရန်မလို
+                    if (date <= moment(since).tz('Asia/Yangon').add(30, 'days').format('YYYY-MM-DD')) continue;
+                    const raw = usage[key.id] || 0;
+                    const remaining = limit - raw;
+                    const lock = `${base}|${key.id}`;
+                    if (remaining <= 5000 || renewingKeys.has(lock)) continue; // ပြည့်ပြီးသားကို Guardian က ပိတ်မည်
+                    const { displayUsed } = getDisplayData(base, key.id, raw, limit);
+                    renewingKeys.add(lock);
+                    try {
+                        const fresh = await restartKey(base, key.id, remaining / (1024 * 1024 * 1024));
+                        usageOffsets[offsetKey(base, fresh.id)] = -displayUsed;
+                        saveOffsets();
+                    } catch (e) { console.error(`[CYCLE] key ${key.id}:`, e.message); }
+                    finally { renewingKeys.delete(lock); }
+                }
+            } catch (e) {}
+        }
+    } finally { cycleRunning = false; }
+}
+setInterval(rotateLongPlanKeys, 60 * 60 * 1000);
+setTimeout(rotateLongPlanKeys, 60 * 1000);
 
 // Mini Web: Reseller က Package ရွေးပြီး Balance ဖြင့် သက်တမ်းတိုးသည် (Restart & Topup)
 app.post('/api/mini/reseller-renew', requireMiniAuth, async (req, res) => {
@@ -2252,6 +2300,7 @@ async function createKeyOnServer(serverIndex, name, limitBytes) {
     await axiosClient.put(`${targetServer.url}/access-keys/${res.data.id}/name`, { name: name });
     await axiosClient.put(`${targetServer.url}/access-keys/${res.data.id}/data-limit`, { limit: { bytes: safeLimitBytes } });
     usageOffsets[offsetKey(targetServer.url, res.data.id)] = 0;
+    usageOffsets[`since|${offsetKey(targetServer.url, res.data.id)}`] = Date.now();
     saveOffsets();
     return { ...res.data, _serverUrl: targetServer.url, _serverName: targetServer.name };
 }
