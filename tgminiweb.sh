@@ -222,6 +222,10 @@ cat << 'HTML' > /var/www/html/mini/index.html
                         <input type="date" id="edit-expire" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-500">
                     </div>
                 </div>
+                <label class="flex items-center gap-2 bg-indigo-50 border border-indigo-200 rounded-xl p-3 text-xs font-bold text-indigo-900">
+                    <input type="checkbox" id="edit-topup" class="w-5 h-5">
+                    <span>Restart &amp; Topup (Used 0 B၊ Limit = အပေါ်က GB)</span>
+                </label>
                 <button type="submit" id="btn-save-edit" class="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold shadow-md transition" data-en="Save Changes" data-my="ပြောင်းလဲမှုများ သိမ်းမည်">
                     Save Changes
                 </button>
@@ -419,6 +423,7 @@ cat << 'HTML' > /var/www/html/mini/index.html
             box.id = 'renew-modal';
             box.className = 'fixed inset-0 z-50 bg-black/50 flex items-end justify-center';
             box.onclick = e => { if (e.target === box) closeRenew(); };
+            const resellerPlans = (!me.isAdmin && k.resold) ? (planData?.resellerPlans || []) : [];
             box.innerHTML = `
                 <div class="bg-white w-full max-w-lg rounded-t-3xl p-4 space-y-3 max-h-[80vh] overflow-y-auto">
                     <div class="flex items-center justify-between gap-2">
@@ -426,6 +431,10 @@ cat << 'HTML' > /var/www/html/mini/index.html
                         <button onclick="closeRenew()" class="px-3 py-1.5 text-xs text-slate-500">${T('Close', 'ပိတ်မည်')}</button>
                     </div>
                     <p class="text-[11px] text-slate-500">${T('Days are added to your remaining days. Data is replaced with the new package GB.', 'ရက်ကို လက်ကျန်ရက်ပေါ် ထပ်ပေါင်းပြီး Data ကို package အသစ်၏ GB ဖြင့် အစားထိုးပါမည်')}</p>
+                    ${resellerPlans.length ? `<p class="text-xs font-bold text-slate-700">${T('Your balance', 'သင့် Balance')}: ${formatMoney(me.balance)}</p>` + resellerPlans.map((p, i) => `
+                        <button onclick="renewAsReseller('${token}', ${i})" class="w-full flex justify-between p-3 border border-indigo-200 bg-indigo-50 rounded-xl text-xs font-bold text-slate-800">
+                            <span>${esc(p.gb)} GB · ${esc(p.days)} ${T('days', 'ရက်')}</span><span class="text-indigo-600">${formatMoney(p.price)}</span>
+                        </button>`).join('') : ''}
                     <div class="flex gap-2">
                         <input id="renew-code" autocomplete="off" autocapitalize="characters" maxlength="20" placeholder="Redeem Code" class="min-w-0 flex-1 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm uppercase outline-none">
                         <button onclick="renewWithCode('${token}')" class="px-4 bg-emerald-600 text-white rounded-xl text-xs font-bold">${T('Use code', 'Code သုံးမည်')}</button>
@@ -447,6 +456,21 @@ cat << 'HTML' > /var/www/html/mini/index.html
                 const c = await askCode(code);
                 if (!confirm(T(`Extend by ${c.gb} GB · ${c.days} days?\nYour remaining data will be replaced with ${c.gb} GB.`, `${c.gb} GB · ${c.days} ရက် တိုးမလား?\nလက်ရှိ လက်ကျန် Data ကို ${c.gb} GB ဖြင့် အစားထိုးပါမည်`))) return;
                 const r = await apiFetch('/api/mini/renew-code', { method: 'POST', body: JSON.stringify({ token, code }) });
+                closeRenew();
+                showToast(T(`✅ Renewed until ${r.expireDate}`, `✅ ${r.expireDate} အထိ တိုးပြီးပါပြီ`));
+                await loadAllData();
+            } catch (err) { showToast(err.message, true); }
+            finally { redeemBusy = false; }
+        }
+
+        async function renewAsReseller(token, planIndex) {
+            const p = planData?.resellerPlans?.[planIndex];
+            if (!p || redeemBusy) return;
+            if (!confirm(T(`Renew ${p.gb} GB · ${p.days} days for ${formatMoney(p.price)}?\nUsed resets to 0 B.`, `${p.gb} GB · ${p.days} ရက်ကို ${formatMoney(p.price)} ဖြင့် တိုးမလား?\nUsed 0 B ပြန်ဖြစ်ပါမည်`))) return;
+            redeemBusy = true;
+            try {
+                const r = await apiFetch('/api/mini/reseller-renew', { method: 'POST', body: JSON.stringify({ token, planIndex }) });
+                me.balance = r.balance;
                 closeRenew();
                 showToast(T(`✅ Renewed until ${r.expireDate}`, `✅ ${r.expireDate} အထိ တိုးပြီးပါပြီ`));
                 await loadAllData();
@@ -853,6 +877,7 @@ cat << 'HTML' > /var/www/html/mini/index.html
             document.getElementById('edit-name').value = k.rawName || k.name;
             document.getElementById('edit-gb').value = k.limitBytes > 0 ? (k.limitBytes / (1024 * 1024 * 1024)).toFixed(2) : '';
             document.getElementById('edit-expire').value = k.expireDate || '';
+            document.getElementById('edit-topup').checked = false;
             document.getElementById('edit-modal').classList.remove('hidden');
         }
 
@@ -862,6 +887,8 @@ cat << 'HTML' > /var/www/html/mini/index.html
 
         async function submitEditKey(e) {
             e.preventDefault();
+            const restartTopup = document.getElementById('edit-topup').checked;
+            if (restartTopup && !(Number(document.getElementById('edit-gb').value) > 0)) return showToast(T('Enter GB', 'GB ထည့်ပါ'), true);
             const btn = document.getElementById('btn-save-edit');
             btn.disabled = true; btn.textContent = T('Saving...', 'သိမ်းနေသည်...');
             try {
@@ -871,7 +898,8 @@ cat << 'HTML' > /var/www/html/mini/index.html
                         token: document.getElementById('edit-token').value,
                         name: document.getElementById('edit-name').value.trim(),
                         limitGB: document.getElementById('edit-gb').value,
-                        expireDate: document.getElementById('edit-expire').value
+                        expireDate: document.getElementById('edit-expire').value,
+                        restartTopup
                     })
                 });
                 closeEditModal();
