@@ -2031,6 +2031,59 @@ cat << 'EOF' > /var/www/html/admin/index.html
 </html>
 EOF
 
+cat << 'THEMEADMIN' > /var/www/html/admin/theme-admin.js
+(() => {
+  const el = (h) => { const d = document.createElement('div'); d.innerHTML = h; return d.firstElementChild; };
+  const btn = el('<button type="button" title="Mini App Theme" style="position:fixed;right:16px;bottom:90px;z-index:35;width:48px;height:48px;border-radius:50%;background:#4f46e5;color:#fff;font-size:22px">🎨</button>');
+  const dlg = el(`<dialog style="width:min(92vw,380px);border:0;border-radius:18px;padding:20px;color:#0f172a;background:#fff">
+    <h3 style="font-weight:700;margin-bottom:12px">Mini App ပုံစံ</h3>
+    <label>UI ဒီဇိုင်း<select id="ui" style="display:block;width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:8px"><option value="bento">ပုံမှန် (Bento)</option><option value="night">ညမီးရောင်</option><option value="ticket">လက်မှတ်ပုံစံ</option></select></label>
+    <label>ကြော်ငြာစာ<input id="bn" maxlength="120" style="display:block;width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:8px"></label>
+    <label>Theme<select id="th" style="display:block;width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:8px">
+      <option value="default">ပုံမှန်</option><option value="auto">ရာသီအလိုက် အလိုအလျောက်</option>
+      <option value="newyear">နှစ်သစ်ကူး</option><option value="christmas">ခရစ္စမတ်</option>
+      <option value="thadingyut">သီတင်းကျွတ်</option><option value="thingyan">သင်္ကြန်</option>
+      <option value="ocean">ပင်လယ်ပြာ</option><option value="rose">နှင်းဆီ</option></select></label>
+    <p style="margin:10px 0"><label><input type="checkbox" id="own"> အရောင် ကိုယ်တိုင်ရွေး</label> <input type="color" id="ac" value="#4f46e5"></p>
+    <p>နောက်ခံပုံ<br><input type="file" id="file" accept="image/*"></p>
+    <p style="margin:8px 0"><button type="button" id="clr">ပုံဖယ်မည်</button> <span id="st"></span></p>
+    <label>ကတ် အထူ<input type="range" id="op" min="40" max="100" style="width:100%"></label>
+    <div style="display:flex;gap:8px;margin-top:14px;justify-content:flex-end"><button type="button" id="no">ပိတ်မည်</button>
+    <button type="button" id="ok" style="background:#4f46e5;color:#fff;padding:8px 18px;border-radius:8px">သိမ်းမည်</button></div></dialog>`);
+  document.body.append(btn, dlg);
+  const q = id => dlg.querySelector('#' + id);
+  let bg = '';
+  const status = () => q('st').textContent = bg ? 'ပုံ ရွေးထားပြီး' : 'ပုံ မရှိ';
+  btn.onclick = async () => {
+    const r = await fetch('/api/config');
+    if (!r.ok) return alert('Panel ကို အရင် login ဝင်ပါ');
+    const c = await r.json();
+    q('ui').value = c.mini_ui || 'bento'; q('bn').value = c.mini_banner || '';
+    q('th').value = c.mini_theme || 'default'; q('own').checked = !!c.mini_accent;
+    q('ac').value = c.mini_accent || '#4f46e5'; q('op').value = c.mini_card_opacity || 88;
+    bg = c.mini_bg || ''; q('file').value = ''; status(); dlg.showModal();
+  };
+  q('file').onchange = async e => {
+    try {
+      const img = await createImageBitmap(e.target.files[0]);
+      const k = Math.min(1, 1280 / Math.max(img.width, img.height));
+      const cv = document.createElement('canvas');
+      cv.width = img.width * k; cv.height = img.height * k;
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      bg = cv.toDataURL('image/jpeg', 0.75); status();
+    } catch (err) { q('st').textContent = 'ဒီပုံကို ဖတ်မရပါ'; }
+  };
+  q('clr').onclick = () => { bg = ''; q('file').value = ''; status(); };
+  q('no').onclick = () => dlg.close();
+  q('ok').onclick = async () => {
+    const r = await fetch('/api/update-config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mini_ui: q('ui').value, mini_banner: q('bn').value.trim(), mini_theme: q('th').value, mini_accent: q('own').checked ? q('ac').value : '', mini_bg: bg, mini_card_opacity: Number(q('op').value) }) });
+    q('st').textContent = r.ok ? 'သိမ်းပြီးပါပြီ' : 'သိမ်းမရပါ';
+  };
+})();
+THEMEADMIN
+sed -i 's|</body>|<script src="/admin/theme-admin.js"></script>\n</body>|' /var/www/html/admin/index.html
+
 /usr/local/bin/vpnshop-nginx || { echo -e "${RED}Nginx setup failed${NC}"; exit 1; }
 
 echo -e "${GREEN}=== STEP 2 COMPLETE! ===${NC}"
