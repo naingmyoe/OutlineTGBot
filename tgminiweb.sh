@@ -363,13 +363,14 @@ cat << 'HTML' > /var/www/html/mini/index.html
         function renderPlans(data) {
             planData = data;
             const card = (p, i, canPick) => `
-                <button ${canPick ? `onclick="picked = ${i}; renderPlans(planData)"` : 'disabled'} class="w-full text-left bg-white rounded-2xl p-4 border-2 ${canPick && picked === i ? 'border-indigo-600' : 'border-slate-200'} flex items-center justify-between gap-3">
-                    <span class="text-sm font-bold text-slate-900">${esc(p.gb)} GB<br><span class="text-[11px] font-normal text-slate-500">${esc(p.days)} ${T('Days', 'ရက်')}</span></span>
+                <button ${canPick ? `onclick="picked = ${i}; renderPlans(planData)"` : 'disabled'} class="${canPick && picked === i ? 'picked ' : ''}w-full text-left bg-white rounded-2xl p-4 border-2 ${canPick && picked === i ? 'border-indigo-600' : 'border-slate-200'} flex items-center justify-between gap-3">
+                    <span class="text-sm font-bold text-slate-900">${canPick && picked === i ? '✓ ' : ''}${esc(p.gb)} GB<br><span class="text-[11px] font-normal text-slate-500">${esc(p.days)} ${T('Days', 'ရက်')}</span></span>
                     <span class="text-sm font-bold text-indigo-600">${formatMoney(p.price)}</span>
                 </button>`;
             const own = data.plans || [], resale = data.resellerPlans || [];
             let html = own.map((p, i) => card(p, i, true)).join('');
-            if (own.length) html += `<button onclick="buyPlan()" ${picked === null ? 'disabled' : ''} class="w-full py-3 bg-indigo-600 disabled:opacity-40 text-white rounded-xl text-sm font-bold">${T('Buy', 'ဝယ်မည်')}</button>`;
+            const sel = own[picked];
+            if (own.length) html += `<button onclick="buyPlan()" ${sel ? '' : 'disabled'} class="${sel ? 'buy-picked ' : ''}w-full py-3 bg-indigo-600 disabled:opacity-40 text-white rounded-xl text-sm font-bold">${sel ? `${T('Buy', 'ဝယ်မည်')} · ${esc(sel.gb)} GB · ${esc(sel.days)} ${T('Days', 'ရက်')} · ${formatMoney(sel.price)}` : T('Choose a package', 'Package ရွေးပါ')}</button>`;
             if (resale.length) html += `<h2 class="text-sm font-bold text-slate-900">${T('Reseller packages', 'ကိုယ်စားလှယ် ပက်ကေ့ချ်များ')}</h2>` + resale.map((p, i) => card(p, i, false)).join('');
             document.getElementById('plans-container').innerHTML = html || `<p class="p-8 text-center text-xs text-slate-400">${T('No packages', 'ပက်ကေ့ချ်မရှိသေးပါ')}</p>`;
         }
@@ -1085,6 +1086,11 @@ cat << 'THEMEJS' > /var/www/html/mini/theme.js
     body .bx:not(.renew),body .promo{color:var(--ink)!important}
     body nav>div,body .two .c{background:var(--card)!important;border-color:var(--line)!important}
     body .two .c{color:var(--ink)!important}
+    #plans-container>button.picked{position:relative;border-color:var(--acc,#4f46e5)!important;box-shadow:0 0 0 2px var(--acc,#4f46e5),0 6px 16px rgb(15 23 42/.18)}
+    #plans-container>button.buy-picked{position:relative}
+    .picked::before,.picked::after,.buy-picked::before,.buy-picked::after{position:absolute;font-size:20px;line-height:1;pointer-events:none}
+    .picked::before,.buy-picked::before{content:var(--s1,"");top:-9px;left:-5px;transform:rotate(-15deg)}
+    .picked::after,.buy-picked::after{content:var(--s2,"");top:-9px;right:-5px;transform:rotate(15deg)}
     html.dark body .g{color:#fff;background-color:rgb(255 255 255/.14)}`;
 
   // glass cards take their tint from the background
@@ -1114,6 +1120,10 @@ cat << 'THEMEJS' > /var/www/html/mini/theme.js
     setTimeout(() => { if (me) { window.renderKeys(); window.renderServers(); renderPlans(planData); } });
     const [a0, g1, g2, icons] = THEMES[c.theme === 'auto' ? auto() : c.theme] || THEMES.default;
     const a = c.accent || a0;
+    const marks = [...icons];
+    document.body.style.setProperty('--acc', a);
+    document.body.style.setProperty('--s1', `"${marks[0] || ''}"`);
+    document.body.style.setProperty('--s2', `"${marks[1] || marks[0] || ''}"`);
     glass(c, g1);
     css.textContent = `
       body{background:linear-gradient(160deg,${g1},${g2}) fixed!important}
