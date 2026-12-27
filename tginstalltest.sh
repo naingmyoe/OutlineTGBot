@@ -1042,6 +1042,21 @@ app.get('/api/mini/me', requireMiniAuth, (req, res) => {
     res.json({ id: req.tgUser.id, name: req.tgUser.first_name || '', isAdmin: req.isAdmin, reseller: getResellerOf(req.tgUser.id), balance: (resellers.find(r => r.username === getResellerOf(req.tgUser.id)) || {}).balance });
 });
 
+// Mini App theme (public, presentation only)
+app.get('/api/mini/theme', (req, res) => {
+    loadConfig();
+    const pick = (v, re, d) => re.test(String(v || '')) ? String(v) : d;
+    res.set('Cache-Control', 'no-store');
+    res.json({
+        ui: pick(config.mini_ui, /^(bento|night|ticket)$/, 'bento'),
+        banner: String(config.mini_banner || '').slice(0, 120),
+        theme: pick(config.mini_theme, /^[a-z]{1,20}$/, 'default'),
+        accent: pick(config.mini_accent, /^#[0-9a-fA-F]{6}$/, ''),
+        bg: pick(config.mini_bg, /^(data:image\/jpeg;base64,[A-Za-z0-9+\/=]+|https:\/\/[^\s"'()\\]+)$/, ''),
+        opacity: Math.min(100, Math.max(40, Number(config.mini_card_opacity) || 88))
+    });
+});
+
 // Mini App presentation settings: safe, non-secret values only
 app.get('/api/mini/settings', requireMiniAuth, (req, res) => {
     loadConfig();
