@@ -1091,10 +1091,10 @@ cat << 'THEMEJS' > /var/www/html/mini/theme.js
     .picked::before,.picked::after,.buy-picked::before,.buy-picked::after{position:absolute;font-size:20px;line-height:1;pointer-events:none}
     .picked::before,.buy-picked::before{content:var(--s1,"");top:-9px;left:-5px;transform:rotate(-15deg)}
     .picked::after,.buy-picked::after{content:var(--s2,"");top:-9px;right:-5px;transform:rotate(15deg)}
-    #tab-main :is(button,a){position:relative}
-    #tab-main :is(button,a)::before,#tab-main :is(button,a)::after{position:absolute;font-size:15px;line-height:1;pointer-events:none;z-index:1}
-    #tab-main :is(button,a)::before{content:var(--s1,"");top:-6px;left:-3px;transform:rotate(-15deg)}
-    #tab-main :is(button,a)::after{content:var(--s2,"");top:-6px;right:-3px;transform:rotate(15deg)}
+    :is(#tab-main,#renew-modal) :is(button,a){position:relative}
+    :is(#tab-main,#renew-modal) :is(button,a)::before,:is(#tab-main,#renew-modal) :is(button,a)::after{position:absolute;font-size:15px;line-height:1;pointer-events:none;z-index:1}
+    :is(#tab-main,#renew-modal) :is(button,a)::before{content:var(--s1,"");top:-6px;left:-3px;transform:rotate(-15deg)}
+    :is(#tab-main,#renew-modal) :is(button,a)::after{content:var(--s2,"");top:-6px;right:-3px;transform:rotate(15deg)}
     html.dark body .g{color:#fff;background-color:rgb(255 255 255/.14)}`;
 
   // glass cards take their tint from the background
