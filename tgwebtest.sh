@@ -2034,7 +2034,9 @@ EOF
 cat << 'THEMEADMIN' > /var/www/html/admin/theme-admin.js
 (() => {
   const el = (h) => { const d = document.createElement('div'); d.innerHTML = h; return d.firstElementChild; };
-  const btn = el('<button type="button" title="Mini App Theme" style="position:fixed;right:16px;bottom:90px;z-index:35;width:48px;height:48px;border-radius:50%;background:#4f46e5;color:#fff;font-size:22px">🎨</button>');
+  const ref = document.getElementById('nav-backup');
+  const btn = el('<button type="button" id="nav-themes"><span style="font-size:18px">🎨</span><span>Themes</span></button>');
+  btn.className = ref.className.replace(/\bactive\b/, '');
   const dlg = el(`<dialog style="width:min(92vw,380px);border:0;border-radius:18px;padding:20px;color:#0f172a;background:#fff">
     <h3 style="font-weight:700;margin-bottom:12px">Mini App ပုံစံ</h3>
     <label>UI ဒီဇိုင်း<select id="ui" style="display:block;width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:8px"><option value="bento">ပုံမှန် (Bento)</option><option value="night">ညမီးရောင်</option><option value="ticket">လက်မှတ်ပုံစံ</option></select></label>
@@ -2050,11 +2052,12 @@ cat << 'THEMEADMIN' > /var/www/html/admin/theme-admin.js
     <label>ကတ် အထူ<input type="range" id="op" min="40" max="100" style="width:100%"></label>
     <div style="display:flex;gap:8px;margin-top:14px;justify-content:flex-end"><button type="button" id="no">ပိတ်မည်</button>
     <button type="button" id="ok" style="background:#4f46e5;color:#fff;padding:8px 18px;border-radius:8px">သိမ်းမည်</button></div></dialog>`);
-  document.body.append(btn, dlg);
+  ref.after(btn); document.body.append(dlg);
   const q = id => dlg.querySelector('#' + id);
   let bg = '';
   const status = () => q('st').textContent = bg ? 'ပုံ ရွေးထားပြီး' : 'ပုံ မရှိ';
   btn.onclick = async () => {
+    if (window.closeDrawer) closeDrawer();
     const r = await fetch('/api/config');
     if (!r.ok) return alert('Panel ကို အရင် login ဝင်ပါ');
     const c = await r.json();
