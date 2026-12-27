@@ -2033,7 +2033,7 @@ EOF
 
 cat << 'THEMEADMIN' > /var/www/html/admin/theme-admin.js
 (() => {
-  const UI = { bento: 'ပုံမှန်', night: 'ညမီးရောင်', ticket: 'လက်မှတ်ပုံစံ' };
+  const UI = { bento: 'ပုံမှန်', night: 'ညမီးရောင်', ticket: 'ရိုးရှင်း' };
   const TH = { default: ['ပုံမှန်','#4f46e5','#f8fafc','#eef2ff',''], auto: ['ရာသီအလိုက်','#64748b','#fee2e2','#cffafe','🔄'],
     newyear: ['နှစ်သစ်ကူး','#7c3aed','#ede9fe','#fef9c3','🎉'], christmas: ['ခရစ္စမတ်','#b91c1c','#fee2e2','#dcfce7','🎄'],
     thadingyut: ['သီတင်းကျွတ်','#d97706','#fef3c7','#ffedd5','🏮'], thingyan: ['သင်္ကြန်','#0891b2','#cffafe','#fef9c3','💧'],
@@ -2050,7 +2050,12 @@ cat << 'THEMEADMIN' > /var/www/html/admin/theme-admin.js
     .ph .btn{background:var(--a);grid-column:1/-1;height:16px}
     .ph.night{--card:#111827!important;background:#0f172a!important}.ph.night i{border:1px solid #22d3ee88}
     .ph.night .big{grid-column:1/-1;grid-row:auto;background:radial-gradient(circle,#111827 16px,#22d3ee 17px 23px,#111827 24px)}
-    .ph.ticket i{border:2px solid #0f172a;border-radius:2px;box-shadow:2px 2px 0 #0f172a}.ph.ticket .big{grid-column:1/-1;grid-row:auto;background:var(--card)}
+    .ph.ticket i{border-radius:12px}.ph.ticket .big{grid-column:1/-1;grid-row:auto;background:linear-gradient(90deg,#34d399,#38bdf8) 12px 75%/60% 8px no-repeat var(--card)}.ph.ticket .btn{border-radius:99px}
+    .sw{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px}.sw button,.sw label{width:38px;height:38px;border-radius:50%;border:3px solid #fff;box-shadow:0 0 0 1px #cbd5e1;cursor:pointer;display:grid;place-items:center;font-size:12px}
+    .sw [aria-pressed=true]{box-shadow:0 0 0 3px #0f172a}
+    .drop{display:grid;place-items:center;height:120px;border:2px dashed #a5b4fc;border-radius:16px;background:#eef2ff center/cover;font-weight:700;color:#4338ca;cursor:pointer}
+    .drop.has span{background:#0009;color:#fff;padding:6px 14px;border-radius:99px}
+    #view-themes input[type=range]{accent-color:#4f46e5;margin:8px 0 14px}
     #live{width:190px;margin:0 auto}#live .ph{height:290px}#live .ph i{height:48px}#live .ph .hd,#live .ph .wd{height:24px}#live .ph .big{height:102px}#live .ph.night .big,#live .ph.ticket .big{height:80px}#live .ph .btn{height:28px}
   </style>`);
   const view = document.createElement('div');
@@ -2058,11 +2063,11 @@ cat << 'THEMEADMIN' > /var/www/html/admin/theme-admin.js
   view.innerHTML = `<div class="box"><div id="live"></div></div>
     <div class="box"><h3>UI ဒီဇိုင်း</h3><div class="tiles" id="uis"></div></div>
     <div class="box"><h3>Theme</h3><div class="tiles" id="ths"></div></div>
-    <div class="box"><h3>နောက်ခံပုံနဲ့ အရောင်</h3>
-      <input type="file" id="t-file" accept="image/*"> <button type="button" id="t-clr">ပုံဖယ်မည်</button>
-      <p style="margin:10px 0"><label><input type="checkbox" id="t-own"> အရောင် ကိုယ်တိုင်ရွေး</label> <input type="color" id="t-ac"></p>
-      <label>ကတ် အထူ<input type="range" id="t-op" min="40" max="100" style="width:100%"></label>
-      <label>ကြော်ငြာစာ<input id="t-bn" maxlength="120" style="display:block;width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:8px"></label></div>
+    <div class="box"><h3>အရောင်</h3><div class="sw" id="t-sw"></div><input type="checkbox" id="t-own" hidden></div>
+    <div class="box"><h3>နောက်ခံပုံ</h3><label class="drop" id="t-drop"><span>＋ ပုံရွေးရန်</span><input type="file" id="t-file" accept="image/*" hidden></label>
+      <button type="button" id="t-clr" style="margin:8px 0 14px;color:#dc2626;font-weight:600">ပုံဖယ်မည်</button>
+      <label style="display:block">ကတ် ကြည် ↔ ထူ<input type="range" id="t-op" min="40" max="100" style="width:100%"></label>
+      <label>ကြော်ငြာစာ<input id="t-bn" maxlength="120" style="display:block;width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:12px"></label></div>
     <button type="button" id="t-save" style="width:100%;padding:13px;border-radius:14px;background:#4f46e5;color:#fff;font-weight:700">သိမ်းမည်</button>`;
   document.getElementById('view-backup').after(view);
   const q = id => view.querySelector('#' + id);
@@ -2071,16 +2076,27 @@ cat << 'THEMEADMIN' > /var/www/html/admin/theme-admin.js
     const [, a, g1, g2, icon] = TH[th];
     const accent = q('t-own').checked ? q('t-ac').value : a;
     const bg = s.bg ? `url('${encodeURI(decodeURI(s.bg))}')` : `linear-gradient(160deg,${g1},${g2})`;
-    return `<div class="ph ${ui}" style="--a:${accent};--card:color-mix(in srgb,#fff ${q('t-op').value}%,transparent);background-image:${bg}"><i class="hd"></i><i class="big"></i><i></i><i></i><i class="wd">${icon}</i><i class="btn"></i></div>`;
+    return `<div class="ph ${ui}" style="--a:${accent};--card:color-mix(in srgb,#fff ${q('t-op').value - 30}%,transparent);background-image:${bg}"><i class="hd"></i><i class="big"></i><i></i><i></i><i class="wd">${icon}</i><i class="btn"></i></div>`;
   };
   const tile = (kind, key, label, html) => `<button type="button" class="tile" data-k="${kind}" data-v="${key}" aria-pressed="${s[kind] === key}">${html}${label}</button>`;
+  const COLORS = ['#4f46e5', '#0284c7', '#0891b2', '#059669', '#d97706', '#dc2626', '#e11d48', '#9333ea'];
   const draw = () => {
+    const own = q('t-own').checked, val = q('t-ac').value;
+    q('t-sw').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.c ? own && b.dataset.c === val : !own));
+    q('t-drop').classList.toggle('has', !!s.bg);
+    q('t-drop').style.backgroundImage = s.bg ? `url("${s.bg}")` : '';
+    q('t-drop').querySelector('span').textContent = s.bg ? 'ပုံပြောင်းရန်' : '＋ ပုံရွေးရန်';
     q('live').innerHTML = phone(s.ui, s.theme);
     q('uis').innerHTML = Object.entries(UI).map(([k, n]) => tile('ui', k, n, phone(k, s.theme))).join('');
     q('ths').innerHTML = Object.entries(TH).map(([k, v]) => tile('theme', k, v[0], phone(s.ui, k))).join('');
   };
+  q('t-sw').innerHTML = '<button type="button" data-c="" title="Theme အရောင်">Auto</button>'
+    + COLORS.map(c => `<button type="button" data-c="${c}" style="background:${c}" aria-label="${c}"></button>`).join('')
+    + '<label style="background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red)"><input type="color" id="t-ac" style="opacity:0;width:1px;height:1px"></label>';
+  q('t-sw').onclick = e => { const b = e.target.closest('button'); if (!b) return; q('t-own').checked = !!b.dataset.c; if (b.dataset.c) q('t-ac').value = b.dataset.c; draw(); };
   view.addEventListener('click', e => { const t = e.target.closest('.tile'); if (t) { s[t.dataset.k] = t.dataset.v; draw(); } });
-  ['t-own', 't-ac', 't-op'].forEach(id => q(id).oninput = draw);
+  q('t-op').oninput = draw;
+  q('t-ac').oninput = () => { q('t-own').checked = true; draw(); };
   q('t-clr').onclick = () => { s.bg = ''; q('t-file').value = ''; draw(); };
   q('t-file').onchange = async e => {
     try {
@@ -2113,7 +2129,7 @@ cat << 'THEMEADMIN' > /var/www/html/admin/theme-admin.js
   };
 })();
 THEMEADMIN
-sed -i 's|</body>|<script src="/admin/theme-admin.js?v=3"></script>\n</body>|' /var/www/html/admin/index.html
+sed -i 's|</body>|<script src="/admin/theme-admin.js?v=4"></script>\n</body>|' /var/www/html/admin/index.html
 
 /usr/local/bin/vpnshop-nginx || { echo -e "${RED}Nginx setup failed${NC}"; exit 1; }
 
