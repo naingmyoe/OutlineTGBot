@@ -992,7 +992,7 @@ OPEN
 cat << 'THEMEJS' > /var/www/html/mini/theme.js
 (() => {
   // accent, page gradient (2 colours), falling icons
-  const T = {
+  const THEMES = {
     default:    ['#4f46e5','#f8fafc','#eef2ff',''],
     ocean:      ['#0284c7','#e0f2fe','#f0fdfa',''],
     rose:       ['#e11d48','#fff1f2','#fdf4ff',''],
@@ -1085,7 +1085,7 @@ cat << 'THEMEJS' > /var/www/html/mini/theme.js
     if (c.ui === 'night') document.documentElement.classList.add('dark');
     else setTheme(store('theme') || (tg && tg.colorScheme) || 'light');
     setTimeout(() => { if (me) { window.renderKeys(); window.renderServers(); renderPlans(planData); } });
-    const [a0, g1, g2, icons] = T[c.theme === 'auto' ? auto() : c.theme] || T.default;
+    const [a0, g1, g2, icons] = THEMES[c.theme === 'auto' ? auto() : c.theme] || THEMES.default;
     const a = c.accent || a0, o = c.opacity + '%';
     css.textContent = `
       body{background:linear-gradient(160deg,${g1},${g2}) fixed!important}
