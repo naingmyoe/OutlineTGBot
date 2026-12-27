@@ -989,6 +989,131 @@ if (/^(ss|ssconf|hiddify):\/\//i.test(u)) {
 </html>
 OPEN
 
+cat << 'THEMEJS' > /var/www/html/mini/theme.js
+(() => {
+  // accent, page gradient (2 colours), falling icons
+  const T = {
+    default:    ['#4f46e5','#f8fafc','#eef2ff',''],
+    ocean:      ['#0284c7','#e0f2fe','#f0fdfa',''],
+    rose:       ['#e11d48','#fff1f2','#fdf4ff',''],
+    newyear:    ['#7c3aed','#ede9fe','#fef9c3','🎉✨🎊'],
+    christmas:  ['#b91c1c','#fee2e2','#dcfce7','❄🎄'],
+    thadingyut: ['#d97706','#fef3c7','#ffedd5','🏮🪔✨'],
+    thingyan:   ['#0891b2','#cffafe','#fef9c3','💧🌼']
+  };
+  const auto = () => { const d = new Date(), m = d.getMonth() + 1, n = d.getDate();
+    if ((m === 12 && n >= 27) || (m === 1 && n <= 7)) return 'newyear';
+    if (m === 12) return 'christmas';
+    if (m === 4) return 'thingyan';
+    if (m === 10) return 'thadingyut';
+    return 'default'; };
+  const css = document.head.appendChild(document.createElement('style'));
+  const fx = document.createElement('div');
+  fx.style.cssText = 'position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:60';
+  // ---- layouts ----
+  let cfg = {};
+  const baseKeys = window.renderKeys, baseServers = window.renderServers;
+  const icons2 = () => window.lucide && lucide.createIcons();
+  const card = k => {
+    const i = allKeys.indexOf(k), unl = !(k.limitBytes > 0), used = k.usedBytes || 0;
+    const left = Math.max(0, (k.limitBytes || 0) - used), p = unl ? 100 : Math.round(left / k.limitBytes * 100);
+    const s = allServers.find(x => x.index === k.serverIndex) || {}, code = countryOf(s.name || k.serverName || '', s.country)[0];
+    const state = k.isBlocked ? T('Blocked','ပိတ်ထားသည်') : k.isExpired ? T('Expired','သက်တမ်းကုန်ပြီ') : k.isFull ? T('Data Full','ဒေတာပြည့်ပြီ') : T('Active','အသုံးပြုနေသည်');
+    const ok = !(k.isBlocked || k.isExpired || k.isFull);
+    const b = (a, label, cls) => `<button class="${cls}" onclick="keyAction(${i},'${a}')">${label}</button>`;
+    return `<div class="bento" style="--p:${p}">
+      <div class="bx wide status"><b style="color:${ok ? '#059669' : '#dc2626'}">● ${state}</b> · ${esc(k.name || 'VPN')} #${esc(k.id)}</div>
+      <div class="bx data"><div><small>${T('Data left','လက်ကျန်ဒေတာ')}</small><strong>${unl ? '∞' : formatBytes(left)}</strong><small>${unl ? T('Unlimited','အကန့်အသတ်မရှိ') : formatBytes(k.limitBytes) + T(' total',' ထဲမှ')}</small><small class="used">${formatBytes(used)} ${T('used','သုံးပြီး')}</small></div>
+        <div class="g"><span>${unl ? '∞' : p + '%'}</span></div></div>
+      <div class="bx srv">${code ? `<img src="https://flagcdn.com/w80/${code}.png" alt="">` : ''}<small>${T('Server','ဆာဗာ')}</small><b>${esc(k.serverName)}</b>${s.ping ? `<small>● ${esc(s.ping)} ms</small>` : ''}</div>
+      <div class="bx exp"><small>${T('Expiry','သက်တမ်း')}</small><b>${k.expireDate ? daysLeft(k.expireDate) : T('No expiry','သက်တမ်းမကုန်')}</b><small>${esc(k.expireDate || '')}</small></div>
+      <div class="bx imp"><b>Client Import</b><div class="two">${b('add-outline','Outline '+T('Add','ထည့်ရန်'),'o')}${b('add-hiddify','Hiddify '+T('Add','ထည့်ရန်'),'h')}${b('copy-outline','Outline '+T('Copy','ကူးယူ'),'c')}${b('copy-hiddify','Hiddify '+T('Copy','ကူးယူ'),'c')}</div></div>
+      <button class="bx renew" onclick="${k.canRenew ? `openRenew('${k.token}')` : "switchTab('packages')"}">${T('Renew','သက်တမ်းတိုးမည်')}</button>
+      ${k.canRename ? `<button class="bx wide" onclick="openRenameModal('${k.token}')">${T('Rename','အမည်ပြောင်းရန်')}</button>` : ''}
+    </div>`;
+  };
+  window.renderKeys = () => {
+    if (!me || me.isAdmin || me.reseller || !allKeys.length) return baseKeys();
+    document.getElementById('keys-container').innerHTML = allKeys.map(card).join('')
+      + '<div class="promo"></div>'
+      + `<button class="bx redeem" onclick="switchTab('packages')">🎁 Redeem Code · ${T('Enter code','ကုဒ်ထည့်ရန်')}</button>`;
+    const pr = document.querySelector('.promo'); pr.textContent = cfg.banner ? '🎉 ' + cfg.banner : ''; pr.hidden = !cfg.banner;
+    icons2();
+  };
+  window.renderServers = () => {
+    baseServers();
+    for (const c of document.getElementById('servers-container').children)
+      if (c.children[1] && !c.children[1].classList.contains('hidden')) c.style.gridColumn = '1/-1';
+  };
+  const layout = document.head.appendChild(document.createElement('style'));
+  layout.textContent = `
+    .bento{display:grid;grid-template-columns:1.7fr 1fr;gap:10px}
+    .bx{background:#fff;border:1px solid #e2e8f0;border-radius:18px;padding:13px;text-align:left;min-width:0;color:#0f172a}
+    .bx small{display:block;font-size:11px;opacity:.7}.bx b{display:block;font-size:13px}.status b{display:inline}
+    .wide{grid-column:1/-1;font-size:12px}
+    .data{grid-row:span 2;display:flex;justify-content:space-between;gap:8px}
+    .data>div:first-child{display:flex;flex-direction:column}.data strong{font-size:27px}.used{margin-top:auto}
+    .g{width:64px;min-height:180px;border:3px solid #bfdbfe;border-radius:20px;display:grid;place-items:center;font-weight:700;background:linear-gradient(to top,#4f46e5,#38bdf8) bottom/100% calc(var(--p)*1%) no-repeat #eff6ff;color:#0f172a}
+    .srv img{width:34px;height:34px;border-radius:50%;object-fit:cover}.exp{background:#faf5ff}
+    .two{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:8px}
+    .two button{border-radius:11px;padding:9px 3px;font-size:11px;font-weight:700}
+    .o{background:#0f172a;color:#fff}.h{background:#9333ea;color:#fff}.c{border:1px solid #e2e8f0}
+    .bx.renew{background:#059669;color:#fff;font-weight:700}
+    .promo{background:#fff7ed;color:#0f172a;border-radius:14px;padding:13px;font-size:12px;font-weight:700;margin-top:10px}
+    .redeem{width:100%;margin-top:10px;font-size:12px;font-weight:700}
+    #servers-container,#plans-container{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start}
+    #servers-container>*,#plans-container>*{margin:0!important}
+    #plans-container>h2,#plans-container>p,#plans-container>button:not(.text-left),#plans-container>button:nth-child(3){grid-column:1/-1}
+    #plans-container>button.text-left{flex-direction:column;align-items:flex-start}
+    #plans-container>button.text-left>span:first-child{font-size:22px}
+
+    body[data-ui=night] .bx{background:rgb(17 24 39/.75);border-color:#22d3ee55;color:#e2e8f0;box-shadow:0 0 18px #22d3ee22}
+    body[data-ui=night] .bento{grid-template-columns:1fr 1fr}
+    body[data-ui=night] .data{grid-column:1/-1;grid-row:auto;align-items:center}
+    body[data-ui=night] .g{width:140px;min-height:0;height:140px;border:0;border-radius:50%;background:radial-gradient(#111827 62%,transparent 63%),conic-gradient(#22d3ee calc(var(--p)*1%),#334155 0);color:#fff}
+    body[data-ui=night] .bx.renew{background:linear-gradient(120deg,#0891b2,#7c3aed)}
+
+    body[data-ui=ticket] .bx{border:2px solid #0f172a;border-radius:8px;box-shadow:4px 4px 0 #0f172a}
+    body[data-ui=ticket] .bento{grid-template-columns:1fr 1fr;gap:14px}
+    body[data-ui=ticket] .data{grid-column:1/-1;grid-row:auto;flex-direction:column;border-bottom-style:dashed}
+    body[data-ui=ticket] .g{width:100%;min-height:30px;border:2px solid #0f172a;border-radius:4px;background:repeating-linear-gradient(90deg,transparent 0 12px,#fff 12px 15px),linear-gradient(#10b981,#10b981) left/calc(var(--p)*1%) 100% no-repeat #e2e8f0}
+    body[data-ui=ticket] .imp{grid-column:1/-1}
+    body[data-ui=ticket] .bx.renew{grid-column:1/-1;background:#facc15;color:#0f172a}`;
+
+  function apply(c) {
+    cfg = c; document.body.dataset.ui = c.ui;
+    if (c.ui === 'night') document.documentElement.classList.add('dark');
+    else setTheme(store('theme') || (tg && tg.colorScheme) || 'light');
+    setTimeout(() => { if (me) { window.renderKeys(); window.renderServers(); renderPlans(planData); } });
+    const [a0, g1, g2, icons] = T[c.theme === 'auto' ? auto() : c.theme] || T.default;
+    const a = c.accent || a0, o = c.opacity + '%';
+    css.textContent = `
+      body{background:linear-gradient(160deg,${g1},${g2}) fixed!important}
+      html.dark body{background:#0f172a!important}
+      ${c.bg ? `body::before{content:"";position:fixed;inset:0;z-index:-1;background:url("${c.bg}") center/cover}body,html.dark body{background:transparent!important}` : ''}
+      main .bg-white,header{background-color:color-mix(in srgb,#fff ${o},transparent)!important}
+      html.dark main .bg-white,html.dark header{background-color:color-mix(in srgb,#1e293b ${o},transparent)!important}
+      main .rounded-2xl{border-radius:20px;box-shadow:0 4px 14px rgb(15 23 42/.07)}
+      .bg-indigo-600,.tab-btn.active{background-color:${a}!important}
+      .text-indigo-600,.text-indigo-700{color:${a}!important}
+      @keyframes fall{to{transform:translateY(110vh) rotate(360deg)}}
+      @media (prefers-reduced-motion:reduce){.fx{display:none}}`;
+    fx.textContent = '';
+    const list = [...icons];
+    if (list.length) for (let i = 0; i < 14; i++) {
+      const s = fx.appendChild(document.createElement('span'));
+      s.className = 'fx'; s.textContent = list[i % list.length];
+      s.style.cssText = `position:absolute;top:-30px;left:${(i * 37) % 100}%;opacity:.7;animation:fall ${9 + i % 6}s linear ${-i}s infinite`;
+    }
+  }
+  document.body.appendChild(fx);
+  const load = () => fetch('/api/mini/theme').then(r => r.ok ? r.json() : Promise.reject()).then(apply).catch(() => {});
+  load();
+  document.addEventListener('visibilitychange', () => document.hidden || load());
+})();
+THEMEJS
+sed -i 's|</body>|<script src="/mini/theme.js"></script>\n</body>|' /var/www/html/mini/index.html
+
 sed -i "s|__PANEL_URL__|https://$MAIN_DOMAIN$SUFFIX/admin/|" /var/www/html/mini/index.html
 
 /usr/local/bin/vpnshop-nginx || { echo -e "${RED}Nginx setup failed${NC}"; exit 1; }
