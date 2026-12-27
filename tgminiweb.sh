@@ -1073,26 +1073,52 @@ cat << 'THEMEJS' > /var/www/html/mini/theme.js
     body[data-ui=night] .g{width:140px;min-height:0;height:140px;border:0;border-radius:50%;background:radial-gradient(#111827 62%,transparent 63%),conic-gradient(#22d3ee calc(var(--p)*1%),#334155 0);color:#fff}
     body[data-ui=night] .bx.renew{background:linear-gradient(120deg,#0891b2,#7c3aed)}
 
-    body[data-ui=ticket] .bx{border:2px solid #0f172a;border-radius:8px;box-shadow:4px 4px 0 #0f172a}
-    body[data-ui=ticket] .bento{grid-template-columns:1fr 1fr;gap:14px}
-    body[data-ui=ticket] .data{grid-column:1/-1;grid-row:auto;flex-direction:column;border-bottom-style:dashed}
-    body[data-ui=ticket] .g{width:100%;min-height:30px;border:2px solid #0f172a;border-radius:4px;background:repeating-linear-gradient(90deg,transparent 0 12px,#fff 12px 15px),linear-gradient(#10b981,#10b981) left/calc(var(--p)*1%) 100% no-repeat #e2e8f0}
-    body[data-ui=ticket] .imp{grid-column:1/-1}
-    body[data-ui=ticket] .bx.renew{grid-column:1/-1;background:#facc15;color:#0f172a}`;
+    body[data-ui=ticket] .bento{grid-template-columns:1fr 1fr;gap:12px}
+    body[data-ui=ticket] .bx{border-radius:26px}
+    body[data-ui=ticket] .data{grid-column:1/-1;grid-row:auto;flex-direction:column;align-items:center;text-align:center;padding:22px}
+    body[data-ui=ticket] .data strong{font-size:40px}body[data-ui=ticket] .used{margin-top:4px}
+    body[data-ui=ticket] .g{width:100%;min-height:26px;border:0;border-radius:99px;font-size:12px;background:linear-gradient(90deg,#34d399,#38bdf8) left/calc(var(--p)*1%) 100% no-repeat rgb(148 163 184/.3)}
+    body[data-ui=ticket] .imp,body[data-ui=ticket] .bx.renew{grid-column:1/-1}
+    body[data-ui=ticket] .bx.renew{border-radius:99px;text-align:center}
+    .data strong{white-space:nowrap;font-size:clamp(20px,6.2vw,27px)}
+    body .bx:not(.renew),body .promo,body main .bg-white,body header,body nav{background-color:var(--card)!important;border-color:var(--line)!important;backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px)}
+    body .bx:not(.renew),body .promo{color:var(--ink)!important}
+    body nav>div,body .two .c{background:var(--card)!important;border-color:var(--line)!important}
+    body .two .c{color:var(--ink)!important}
+    html.dark body .g{color:#fff;background-color:rgb(255 255 255/.14)}`;
 
+  // glass cards take their tint from the background
+  function glass(c, fallback) {
+    const set = (r, g, b) => {
+      const dark = c.ui === 'night' || (0.299 * r + 0.587 * g + 0.114 * b) < 125;
+      const base = dark ? '#000' : '#fff', st = document.body.style;
+      st.setProperty('--card', `color-mix(in srgb,color-mix(in srgb,rgb(${r},${g},${b}) 30%,${base}) ${Math.max(10, c.opacity - 30)}%,transparent)`);
+      st.setProperty('--ink', dark ? '#f8fafc' : '#0f172a');
+      st.setProperty('--line', dark ? 'rgb(255 255 255/.18)' : 'rgb(255 255 255/.55)');
+      document.documentElement.classList.toggle('dark', dark || (!c.bg && store('theme') === 'dark'));
+    };
+    const flat = () => set(...[1, 3, 5].map(i => parseInt(fallback.slice(i, i + 2), 16)));
+    flat();
+    if (!c.bg) return;
+    const img = new Image(); img.crossOrigin = 'anonymous';
+    img.onload = () => { try {
+      const x = document.createElement('canvas').getContext('2d'); x.drawImage(img, 0, 0, 1, 1);
+      set(...x.getImageData(0, 0, 1, 1).data.slice(0, 3));
+    } catch (e) { flat(); } };
+    img.src = c.bg;
+  }
   function apply(c) {
     cfg = c; document.body.dataset.ui = c.ui;
     if (c.ui === 'night') document.documentElement.classList.add('dark');
     else setTheme(store('theme') || (tg && tg.colorScheme) || 'light');
     setTimeout(() => { if (me) { window.renderKeys(); window.renderServers(); renderPlans(planData); } });
     const [a0, g1, g2, icons] = THEMES[c.theme === 'auto' ? auto() : c.theme] || THEMES.default;
-    const a = c.accent || a0, o = c.opacity + '%';
+    const a = c.accent || a0;
+    glass(c, g1);
     css.textContent = `
       body{background:linear-gradient(160deg,${g1},${g2}) fixed!important}
       html.dark body{background:#0f172a!important}
       ${c.bg ? `body::before{content:"";position:fixed;inset:0;z-index:-1;background:url("${c.bg}") center/cover}body,html.dark body{background:transparent!important}` : ''}
-      main .bg-white,header{background-color:color-mix(in srgb,#fff ${o},transparent)!important}
-      html.dark main .bg-white,html.dark header{background-color:color-mix(in srgb,#1e293b ${o},transparent)!important}
       main .rounded-2xl{border-radius:20px;box-shadow:0 4px 14px rgb(15 23 42/.07)}
       .bg-indigo-600,.tab-btn.active{background-color:${a}!important}
       .text-indigo-600,.text-indigo-700{color:${a}!important}
