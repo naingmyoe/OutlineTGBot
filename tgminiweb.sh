@@ -1112,7 +1112,8 @@ cat << 'THEMEJS' > /var/www/html/mini/theme.js
   document.addEventListener('visibilitychange', () => document.hidden || load());
 })();
 THEMEJS
-sed -i 's|</body>|<script src="/mini/theme.js"></script>\n</body>|' /var/www/html/mini/index.html
+sed -i "s|</body>|<script src=\"/mini/theme.js?v=$(date +%s)\"></script>\n</body>|" /var/www/html/mini/index.html
+echo "Theme script v3 installed"
 
 sed -i "s|__PANEL_URL__|https://$MAIN_DOMAIN$SUFFIX/admin/|" /var/www/html/mini/index.html
 
